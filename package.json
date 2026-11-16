@@ -1,0 +1,56 @@
+{
+  "name": "la-profile-browser",
+  "productName": "LA Profile Browser",
+  "version": "0.1.0",
+  "description": "Quản lý nhiều profile trình duyệt cách ly, proxy riêng, fingerprint nhất quán",
+  "main": "electron/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "server": "node src/cli.js",
+    "test": "node test/smoke.js",
+    "dist:win": "electron-builder --win zip --x64"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "express": "^5.3.0",
+    "playwright-core": "^1.65.1",
+    "proxy-chain": "^3.0.3",
+    "sql.js": "^1.16.0"
+  },
+  "devDependencies": {
+    "electron": "^45.3.3",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "vn.linhanh.profilebrowser",
+    "productName": "LA Profile Browser",
+    "artifactName": "LA-Profile-Browser-${version}-win-x64.${ext}",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "electron/**",
+      "src/**",
+      "public/**",
+      "package.json",
+      "!test/**",
+      "!data/**"
+    ],
+    "asarUnpack": [
+      "node_modules/playwright-core/**"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false
+    },
+    "compression": "normal"
+  }
+}

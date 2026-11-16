@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LA Profile Browser</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%227%22 fill=%22%232563eb%22/%3E%3Ctext x=%2216%22 y=%2222%22 font-size=%2215%22 font-family=%22Arial%22 font-weight=%22bold%22 fill=%22white%22 text-anchor=%22middle%22%3ELA%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">LA Profile Browser</div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="profiles" role="tab">Profile</button>
+      <button class="tab" data-tab="proxies" role="tab">Proxy</button>
+      <button class="tab" data-tab="settings" role="tab">Cài đặt &amp; API</button>
+    </nav>
+    <div class="topstats"><span id="stat-running">0</span> đang mở / <span id="stat-total">0</span> profile
+      <button class="btn small ghost" id="btn-stop-all" title="Đóng mọi profile đang mở">Đóng tất cả</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- ================= PROFILES ================= -->
+    <section id="tab-profiles" class="panel">
+      <div class="toolbar">
+        <input id="q" type="search" placeholder="Tìm theo tên, nhóm, nhãn, ghi chú…" autocomplete="off">
+        <select id="filter-group"><option value="">Mọi nhóm</option></select>
+        <select id="filter-status">
+          <option value="">Mọi trạng thái</option>
+          <option value="running">Đang mở</option>
+          <option value="stopped">Đang đóng</option>
+        </select>
+        <span class="spacer"></span>
+        <button class="btn" id="btn-bulk-create">Tạo hàng loạt</button>
+        <button class="btn primary" id="btn-new-profile">+ Tạo profile</button>
+      </div>
+      <div class="bulkbar" id="bulkbar" hidden>
+        Đã chọn <b id="sel-count">0</b>:
+        <button class="btn small" data-bulk="start">Mở</button>
+        <button class="btn small" data-bulk="stop">Đóng</button>
+        <button class="btn small" data-bulk="proxy">Gán proxy…</button>
+        <button class="btn small" data-bulk="group">Đổi nhóm…</button>
+        <button class="btn small danger" data-bulk="delete">Xoá</button>
+      </div>
+      <div class="tablewrap">
+        <table class="grid">
+          <thead><tr>
+            <th class="chk"><input type="checkbox" id="chk-all" aria-label="Chọn tất cả"></th>
+            <th>Tên</th><th>Nhóm</th><th>Proxy</th><th>Trạng thái</th><th>Mở lần cuối</th><th class="act"></th>
+          </tr></thead>
+          <tbody id="profile-rows"></tbody>
+        </table>
+        <div class="empty" id="profiles-empty" hidden>Chưa có profile nào. Bấm <b>+ Tạo profile</b> để bắt đầu.</div>
+      </div>
+      <div class="pager" id="pager"></div>
+    </section>
+
+    <!-- ================= PROXIES ================= -->
+    <section id="tab-proxies" class="panel" hidden>
+      <div class="toolbar">
+        <span class="hint">Proxy là tuỳ chọn. Khi gán, múi giờ / ngôn ngữ / vị trí của profile tự khớp với IP proxy.</span>
+        <span class="spacer"></span>
+        <button class="btn" id="btn-check-all">Kiểm tra tất cả</button>
+        <button class="btn" id="btn-import-proxy">Nhập hàng loạt</button>
+        <button class="btn primary" id="btn-new-proxy">+ Thêm proxy</button>
+      </div>
+      <div class="tablewrap">
+        <table class="grid">
+          <thead><tr><th>Tên</th><th>Loại</th><th>Địa chỉ</th><th>Tài khoản</th><th>Kiểm tra gần nhất</th><th>Dùng bởi</th><th class="act"></th></tr></thead>
+          <tbody id="proxy-rows"></tbody>
+        </table>
+        <div class="empty" id="proxies-empty" hidden>Chưa có proxy. Profile không có proxy sẽ dùng mạng của máy này.</div>
+      </div>
+    </section>
+
+    <!-- ================= SETTINGS ================= -->
+    <section id="tab-settings" class="panel" hidden>
+      <div class="cards">
+        <div class="card">
+          <h3>Trình duyệt</h3>
+          <p class="muted">Để trống để tự tìm Chrome (ưu tiên) hoặc Edge. Nên dùng Chrome thật: có codec video H.264/AAC cho mạng xã hội.</p>
+          <label>Đường dẫn chrome.exe / msedge.exe
+            <input id="set-browser" placeholder="Tự động phát hiện">
+          </label>
+          <p class="muted">Đang dùng: <code id="set-detected">—</code></p>
+          <button class="btn primary" id="btn-save-settings">Lưu</button>
+        </div>
+        <div class="card wide">
+          <h3>API tự động hoá</h3>
+          <p class="muted">Chỉ nghe trên máy này (127.0.0.1). Script gọi API kèm token, nhận <code>wsEndpoint</code> rồi nối Playwright/Puppeteer vào.</p>
+          <label>Địa chỉ API <input id="set-api-url" readonly></label>
+          <label>Token
+            <div class="row"><input id="set-token" type="password" readonly><button class="btn small" id="btn-show-token">Hiện</button><button class="btn small" id="btn-copy-token">Chép</button></div>
+          </label>
+          <pre class="code" id="api-example"></pre>
+        </div>
+        <div class="card">
+          <h3>Dữ liệu</h3>
+          <p class="muted">Mỗi profile là một thư mục riêng trong <code>profiles/</code>. Mật khẩu proxy được mã hoá bằng khoá <code>secret.key</code> — sao lưu cả thư mục này.</p>
+          <p><code id="set-datadir">—</code></p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ================= DIALOGS ================= -->
+  <dialog id="dlg-profile">
+    <form method="dialog" id="form-profile">
+      <h2 id="dlg-profile-title">Tạo profile</h2>
+      <div class="formgrid">
+        <label>Tên <input name="name" required maxlength="120"></label>
+        <label>Nhóm <input name="group" list="groups-list" maxlength="60" placeholder="vd: Shopee, TikTok…"></label>
+        <label>Nhãn (phân cách bằng dấu phẩy) <input name="tags" maxlength="200"></label>
+        <label>Trang mở đầu <input name="startUrl" type="url" placeholder="https://…"></label>
+        <label class="full">Proxy <select name="proxyId"></select></label>
+        <label class="full">Ghi chú <textarea name="notes" rows="2" maxlength="2000"></textarea></label>
+      </div>
+      <details class="fp" open>
+        <summary>Fingerprint <span class="muted" id="fp-seed"></span></summary>
+        <p class="muted">Giữ nguyên hệ điều hành, user-agent và GPU thật của máy; chỉ thay những tín hiệu cần để các profile khác nhau và khớp với IP.</p>
+        <div class="formgrid">
+          <label>Múi giờ
+            <select name="tzMode"><option value="auto">Theo IP proxy</option><option value="system">Theo máy</option><option value="custom">Tự nhập…</option></select>
+            <input name="tzCustom" placeholder="Asia/Ho_Chi_Minh" hidden>
+          </label>
+          <label>Ngôn ngữ
+            <select name="lcMode"><option value="auto">Theo quốc gia của IP</option><option value="system">Theo máy</option><option value="custom">Tự nhập…</option></select>
+            <input name="lcCustom" placeholder="vi-VN" hidden>
+          </label>
+          <label>Độ phân giải màn hình <select name="screen"></select></label>
+          <label>Số nhân CPU <select name="hardwareConcurrency"></select></label>
+          <label>RAM (GB) <select name="deviceMemory"><option>2</option><option>4</option><option>8</option></select></label>
+          <label>Vị trí (geolocation) <select name="geolocation"><option value="auto">Theo IP proxy</option><option value="off">Không giả lập</option></select></label>
+          <label>WebRTC <select name="webrtc"><option value="proxy_only">Chỉ qua proxy (chống lộ IP)</option><option value="default">Mặc định</option></select></label>
+          <label class="checks">Nhiễu chống trùng
+            <span><input type="checkbox" name="noiseCanvas"> Canvas</span>
+            <span><input type="checkbox" name="noiseAudio"> Audio</span>
+          </label>
+        </div>
+        <button type="button" class="btn small" id="btn-regen-fp" hidden>Sinh lại fingerprint</button>
+      </details>
+      <p class="error" id="profile-error" hidden></p>
+      <div class="dlg-actions">
+        <button class="btn" value="cancel" formnovalidate>Huỷ</button>
+        <button class="btn primary" id="btn-save-profile" value="save">Lưu</button>
+      </div>
+    </form>
+  </dialog>
+  <datalist id="groups-list"></datalist>
+
+  <dialog id="dlg-bulk">
+    <form method="dialog" id="form-bulk">
+      <h2>Tạo nhiều profile</h2>
+      <div class="formgrid">
+        <label>Tiền tố tên <input name="prefix" value="Profile" required></label>
+        <label>Số lượng <input name="count" type="number" min="1" max="500" value="10" required></label>
+        <label>Nhóm <input name="group" list="groups-list"></label>
+        <label>Gán proxy
+          <select name="proxyMode"><option value="none">Không dùng proxy</option><option value="rr">Xoay vòng qua tất cả proxy</option></select>
+        </label>
+      </div>
+      <p class="muted">Mỗi profile được sinh fingerprint riêng. Nên mỗi tài khoản một profile và một proxy cố định.</p>
+      <p class="error" id="bulk-error" hidden></p>
+      <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Huỷ</button><button class="btn primary" value="ok">Tạo</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-proxy">
+    <form method="dialog" id="form-proxy">
+      <h2 id="dlg-proxy-title">Thêm proxy</h2>
+      <div class="formgrid">
+        <label>Tên (tuỳ chọn) <input name="name" maxlength="80"></label>
+        <label>Loại <select name="type"><option value="http">HTTP</option><option value="https">HTTPS</option><option value="socks5">SOCKS5</option><option value="socks4">SOCKS4</option></select></label>
+        <label>Host <input name="host" required></label>
+        <label>Port <input name="port" type="number" min="1" max="65535" required></label>
+        <label>Tài khoản <input name="username" autocomplete="off"></label>
+        <label>Mật khẩu <input name="password" type="password" autocomplete="new-password" placeholder=""></label>
+      </div>
+      <p class="error" id="proxy-error" hidden></p>
+      <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Huỷ</button><button class="btn primary" value="ok">Lưu</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-import">
+    <form method="dialog" id="form-import">
+      <h2>Nhập proxy hàng loạt</h2>
+      <p class="muted">Mỗi dòng một proxy, dạng <code>host:port</code>, <code>host:port:user:pass</code> hoặc <code>socks5://user:pass@host:port</code>.</p>
+      <label>Loại mặc định (cho dòng không ghi loại)
+        <select name="type"><option value="http">HTTP</option><option value="socks5">SOCKS5</option><option value="https">HTTPS</option><option value="socks4">SOCKS4</option></select>
+      </label>
+      <textarea name="text" rows="10" spellcheck="false"></textarea>
+      <p class="error" id="import-error" hidden></p>
+      <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Huỷ</button><button class="btn primary" value="ok">Nhập</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-pick">
+    <form method="dialog" id="form-pick">
+      <h2 id="pick-title"></h2>
+      <div id="pick-body"></div>
+      <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Huỷ</button><button class="btn primary" value="ok">Áp dụng</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-token">
+    <form method="dialog" id="form-token">
+      <h2>Nhập API token</h2>
+      <p class="muted">Token in ra khi khởi động server (dòng <code>#token=…</code>).</p>
+      <input name="token" required autocomplete="off">
+      <div class="dlg-actions"><button class="btn primary" value="ok">Tiếp tục</button></div>
+    </form>
+  </dialog>
+
+  <div id="toasts" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

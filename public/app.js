@@ -1,0 +1,547 @@
+'use strict';
+/* Giao diện quản lý LA Profile Browser — JS thuần, không cần build. */
+(() => {
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  const SCREENS = ['1920x1080', '1366x768', '1536x864', '1440x900', '1600x900', '2560x1440', '1280x720', '1680x1050', '1280x1024', '1920x1200'];
+  const CORES = [2, 4, 6, 8, 10, 12, 16, 20, 24, 32];
+  const PAGE_SIZE = 50;
+
+  const state = { profiles: [], proxies: [], selected: new Set(), page: 1, editingId: null, editingProxyId: null };
+
+  // ---------------- token & API ----------------
+  function readToken() {
+    const m = location.hash.match(/token=([a-f0-9]+)/i);
+    if (m) {
+      try { sessionStorage.setItem('lapb-token', m[1]); } catch { /* bỏ qua */ }
+      history.replaceState(null, '', location.pathname); // xoá token khỏi thanh địa chỉ
+      return m[1];
+    }
+    try { return sessionStorage.getItem('lapb-token') || ''; } catch { return ''; }
+  }
+  let token = readToken();
+
+  async function api(method, path, body) {
+    const res = await fetch('/api' + path, {
+      method,
+      headers: { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) { askToken(); throw new Error(data.error || 'Cần API token'); }
+    if (!res.ok) throw new Error(data.error || `Lỗi ${res.status}`);
+    return data;
+  }
+
+  function askToken() {
+    const dlg = $('#dlg-token');
+    if (dlg.open) return;
+    dlg.showModal();
+  }
+  $('#form-token').addEventListener('submit', () => {
+    token = $('#form-token').token.value.trim();
+    try { sessionStorage.setItem('lapb-token', token); } catch { /* bỏ qua */ }
+    refreshAll();
+  });
+
+  function toast(msg, kind = '') {
+    const el = document.createElement('div');
+    el.className = 'toast ' + kind;
+    el.textContent = msg;
+    $('#toasts').appendChild(el);
+    setTimeout(() => el.remove(), kind === 'err' ? 7000 : 3500);
+  }
+
+  // ---------------- tabs ----------------
+  $$('.tab').forEach((t) => t.addEventListener('click', () => {
+    $$('.tab').forEach((x) => x.classList.toggle('active', x === t));
+    $$('.panel').forEach((p) => { p.hidden = p.id !== 'tab-' + t.dataset.tab; });
+    if (t.dataset.tab === 'proxies') loadProxies();
+    if (t.dataset.tab === 'settings') loadSettings();
+  }));
+
+  // ---------------- data ----------------
+  async function loadProfiles() {
+    state.profiles = await api('GET', '/profiles');
+    const ids = new Set(state.profiles.map((p) => p.id));
+    for (const id of state.selected) if (!ids.has(id)) state.selected.delete(id);
+    renderProfiles();
+  }
+  async function loadProxies() {
+    state.proxies = await api('GET', '/proxies');
+    renderProxies();
+  }
+  async function refreshAll() {
+    try { await Promise.all([loadProfiles(), loadProxies()]); } catch (e) { toast(e.message, 'err'); }
+  }
+
+  const proxyById = (id) => state.proxies.find((p) => p.id === id);
+  const proxyLabel = (p) => p ? (p.name ? `${p.name}` : `${p.host}:${p.port}`) : '';
+  const fmtTime = (iso) => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    const z = (n) => String(n).padStart(2, '0');
+    return `${z(d.getDate())}/${z(d.getMonth() + 1)} ${z(d.getHours())}:${z(d.getMinutes())}`;
+  };
+
+  // ---------------- profiles ----------------
+  function filteredProfiles() {
+    const q = $('#q').value.trim().toLowerCase();
+    const g = $('#filter-group').value;
+    const st = $('#filter-status').value;
+    return state.profiles.filter((p) => {
+      if (g && p.group !== g) return false;
+      if (st === 'running' && !p.running) return false;
+      if (st === 'stopped' && p.running) return false;
+      if (!q) return true;
+      return [p.name, p.group, p.notes, ...(p.tags || [])].some((x) => String(x || '').toLowerCase().includes(q));
+    });
+  }
+
+  function renderGroups() {
+    const groups = [...new Set(state.profiles.map((p) => p.group).filter(Boolean))].sort();
+    const sel = $('#filter-group');
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">Mọi nhóm</option>' + groups.map((g) => `<option>${esc(g)}</option>`).join('');
+    sel.value = groups.includes(cur) ? cur : '';
+    $('#groups-list').innerHTML = groups.map((g) => `<option value="${esc(g)}">`).join('');
+  }
+
+  function statusCell(p) {
+    if (p.running) {
+      const r = p.running;
+      const where = r.ip ? `${esc(r.ip)} · ${esc(r.countryCode || '')}` : 'mạng của máy';
+      const tz = r.timezone === 'system' ? 'giờ của máy' : r.timezone;
+      return `<span class="dot on"></span>Đang mở<div class="sub">${where} · ${esc(tz)}</div>`;
+    }
+    if (p.busy) return '<span class="dot busy"></span>Đang mở…';
+    return '<span class="dot"></span><span class="muted">Đóng</span>';
+  }
+
+  function proxyCell(p) {
+    if (!p.proxyId) return '<span class="muted">Không</span>';
+    const px = proxyById(p.proxyId);
+    if (!px) return '<span class="muted">?</span>';
+    const c = px.lastCheck;
+    const badge = c ? (c.ok ? `<span class="ok">● ${esc(c.countryCode)}</span>` : '<span class="bad">● lỗi</span>') : '';
+    return `${esc(proxyLabel(px))} ${badge}<div class="sub">${esc(px.type)}</div>`;
+  }
+
+  function renderProfiles() {
+    renderGroups();
+    const list = filteredProfiles();
+    const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+    if (state.page > pages) state.page = pages;
+    const slice = list.slice((state.page - 1) * PAGE_SIZE, state.page * PAGE_SIZE);
+
+    $('#profile-rows').innerHTML = slice.map((p) => `
+      <tr data-id="${p.id}">
+        <td class="chk"><input type="checkbox" class="row-chk" ${state.selected.has(p.id) ? 'checked' : ''} aria-label="Chọn"></td>
+        <td><div class="name">${esc(p.name)}<span class="pid" title="ID dùng cho API">${p.id}</span></div>${(p.tags || []).map((t) => `<span class="chip">${esc(t)}</span>`).join('')}</td>
+        <td>${p.group ? esc(p.group) : '<span class="muted">—</span>'}</td>
+        <td>${proxyCell(p)}</td>
+        <td>${statusCell(p)}</td>
+        <td class="muted">${fmtTime(p.lastOpenedAt)}</td>
+        <td class="act">
+          ${p.running ? '<button class="btn small stop" data-act="stop">Đóng</button>'
+            : `<button class="btn small go" data-act="start" ${p.busy ? 'disabled' : ''}>Mở</button>`}
+          <button class="btn small" data-act="edit">Sửa</button>
+          <button class="btn small danger" data-act="delete" ${p.running || p.busy ? 'disabled' : ''}>Xoá</button>
+        </td>
+      </tr>`).join('');
+
+    $('#profiles-empty').hidden = state.profiles.length > 0;
+    const running = state.profiles.filter((p) => p.running).length;
+    $('#stat-running').textContent = running;
+    $('#stat-total').textContent = state.profiles.length;
+
+    $('#pager').innerHTML = pages > 1
+      ? `<button class="btn small" data-page="${state.page - 1}" ${state.page === 1 ? 'disabled' : ''}>‹</button>
+         Trang ${state.page}/${pages} · ${list.length} profile
+         <button class="btn small" data-page="${state.page + 1}" ${state.page === pages ? 'disabled' : ''}>›</button>`
+      : (list.length !== state.profiles.length ? `${list.length} / ${state.profiles.length} profile` : '');
+
+    $('#chk-all').checked = slice.length > 0 && slice.every((p) => state.selected.has(p.id));
+    $('#bulkbar').hidden = state.selected.size === 0;
+    $('#sel-count').textContent = state.selected.size;
+  }
+
+  ['#q', '#filter-group', '#filter-status'].forEach((s) => $(s).addEventListener('input', () => { state.page = 1; renderProfiles(); }));
+  $('#pager').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-page]');
+    if (b) { state.page = Number(b.dataset.page); renderProfiles(); }
+  });
+  $('#chk-all').addEventListener('change', (e) => {
+    const list = filteredProfiles().slice((state.page - 1) * PAGE_SIZE, state.page * PAGE_SIZE);
+    list.forEach((p) => (e.target.checked ? state.selected.add(p.id) : state.selected.delete(p.id)));
+    renderProfiles();
+  });
+
+  async function startProfile(id) {
+    const p = state.profiles.find((x) => x.id === id);
+    if (p) { p.busy = true; renderProfiles(); }
+    try {
+      const info = await api('POST', `/profiles/${id}/start`);
+      toast(`Đã mở “${info.name}”${info.ip ? ` — IP ${info.ip} (${info.country})` : ''}`, 'ok');
+    } catch (e) {
+      toast(`${p ? p.name + ': ' : ''}${e.message}`, 'err');
+    }
+    await loadProfiles();
+  }
+  async function stopProfile(id) {
+    try { await api('POST', `/profiles/${id}/stop`); } catch (e) { toast(e.message, 'err'); }
+    await loadProfiles();
+  }
+  async function deleteProfiles(ids) {
+    const names = ids.map((id) => state.profiles.find((p) => p.id === id)?.name).filter(Boolean);
+    if (!confirm(`Xoá ${ids.length} profile (${names.slice(0, 5).join(', ')}${names.length > 5 ? '…' : ''})?\nToàn bộ cookie, đăng nhập và dữ liệu trình duyệt của các profile này sẽ bị xoá vĩnh viễn.`)) return;
+    for (const id of ids) {
+      try { await api('DELETE', `/profiles/${id}`); state.selected.delete(id); } catch (e) { toast(e.message, 'err'); }
+    }
+    await loadProfiles();
+  }
+
+  $('#profile-rows').addEventListener('click', (e) => {
+    const tr = e.target.closest('tr[data-id]');
+    if (!tr) return;
+    const id = tr.dataset.id;
+    if (e.target.classList.contains('row-chk')) {
+      e.target.checked ? state.selected.add(id) : state.selected.delete(id);
+      renderProfiles();
+      return;
+    }
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'start') startProfile(id);
+    if (act === 'stop') stopProfile(id);
+    if (act === 'edit') openProfileDialog(id);
+    if (act === 'delete') deleteProfiles([id]);
+  });
+  $('#profile-rows').addEventListener('dblclick', (e) => {
+    const tr = e.target.closest('tr[data-id]');
+    if (tr && !e.target.closest('button,input')) openProfileDialog(tr.dataset.id);
+  });
+
+  // mở nhiều profile: chạy song song tối đa 3 cái một lúc để máy không bị nghẽn
+  async function runLimited(ids, fn, limit = 3) {
+    const queue = [...ids];
+    await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, async () => {
+      while (queue.length) await fn(queue.shift());
+    }));
+  }
+
+  $('#bulkbar').addEventListener('click', async (e) => {
+    const act = e.target.closest('[data-bulk]')?.dataset.bulk;
+    if (!act) return;
+    const ids = [...state.selected];
+    if (act === 'start') {
+      if (ids.length > 10 && !confirm(`Mở ${ids.length} profile cùng lúc? Mỗi profile tốn khoảng 300–500 MB RAM.`)) return;
+      await runLimited(ids.filter((id) => !state.profiles.find((p) => p.id === id)?.running), startProfile);
+    }
+    if (act === 'stop') await runLimited(ids, stopProfile, 5);
+    if (act === 'delete') await deleteProfiles(ids);
+    if (act === 'proxy') {
+      const v = await pick('Gán proxy cho ' + ids.length + ' profile',
+        `<label>Proxy<select name="v"><option value="">Không dùng proxy</option><option value="__rr">Xoay vòng qua tất cả proxy</option>${state.proxies.map((p) => `<option value="${p.id}">${esc(proxyLabel(p))} (${esc(p.type)})</option>`).join('')}</select></label>`);
+      if (v === null) return;
+      let i = 0;
+      for (const id of ids) {
+        const proxyId = v === '__rr' ? state.proxies[i++ % Math.max(1, state.proxies.length)]?.id || null : (v || null);
+        try { await api('PUT', `/profiles/${id}`, { proxyId }); } catch (err) { toast(err.message, 'err'); }
+      }
+      toast('Đã gán proxy. Áp dụng từ lần mở tiếp theo.', 'ok');
+      await loadProfiles();
+    }
+    if (act === 'group') {
+      const v = await pick('Đổi nhóm cho ' + ids.length + ' profile', '<label>Nhóm<input name="v" list="groups-list"></label>');
+      if (v === null) return;
+      for (const id of ids) { try { await api('PUT', `/profiles/${id}`, { group: v }); } catch (err) { toast(err.message, 'err'); } }
+      await loadProfiles();
+    }
+  });
+
+  function pick(title, html) {
+    return new Promise((resolve) => {
+      const dlg = $('#dlg-pick');
+      $('#pick-title').textContent = title;
+      $('#pick-body').innerHTML = html;
+      dlg.returnValue = '';
+      dlg.onclose = () => resolve(dlg.returnValue === 'ok' ? $('#form-pick').v.value : null);
+      dlg.showModal();
+    });
+  }
+
+  // ---------------- profile dialog ----------------
+  function fillSelect(sel, values, cur) {
+    const vals = values.map(String);
+    if (cur !== undefined && !vals.includes(String(cur))) vals.push(String(cur));
+    sel.innerHTML = vals.map((v) => `<option>${esc(v)}</option>`).join('');
+    if (cur !== undefined) sel.value = String(cur);
+  }
+  function syncModeInputs(f) {
+    f.tzCustom.hidden = f.tzMode.value !== 'custom';
+    f.lcCustom.hidden = f.lcMode.value !== 'custom';
+  }
+
+  function openProfileDialog(id = null) {
+    const f = $('#form-profile');
+    const p = id ? state.profiles.find((x) => x.id === id) : null;
+    state.editingId = id;
+    f.reset();
+    $('#profile-error').hidden = true;
+    $('#dlg-profile-title').textContent = p ? `Sửa profile “${p.name}”` : 'Tạo profile';
+    f.proxyId.innerHTML = '<option value="">Không dùng proxy (mạng của máy)</option>' +
+      state.proxies.map((x) => `<option value="${x.id}">${esc(proxyLabel(x))} — ${esc(x.type)}${x.lastCheck?.ok ? ' · ' + esc(x.lastCheck.country) : ''}</option>`).join('');
+
+    const fp = p?.fingerprint || { timezone: 'auto', locale: 'auto', geolocation: 'auto', webrtc: 'proxy_only', noise: { canvas: true, audio: true } };
+    f.name.value = p?.name || `Profile ${state.profiles.length + 1}`;
+    f.group.value = p?.group || '';
+    f.tags.value = (p?.tags || []).join(', ');
+    f.notes.value = p?.notes || '';
+    f.startUrl.value = p?.startUrl || '';
+    f.proxyId.value = p?.proxyId || '';
+
+    const mode = (v) => (v === 'auto' || v === 'system' ? v : 'custom');
+    f.tzMode.value = mode(fp.timezone); f.tzCustom.value = mode(fp.timezone) === 'custom' ? fp.timezone : '';
+    f.lcMode.value = mode(fp.locale); f.lcCustom.value = mode(fp.locale) === 'custom' ? fp.locale : '';
+    // Khi tạo mới: để trống phần cứng => server tự sinh ngẫu nhiên hợp lý
+    fillSelect(f.screen, p ? SCREENS : ['Ngẫu nhiên', ...SCREENS], p ? `${fp.screen.width}x${fp.screen.height}` : 'Ngẫu nhiên');
+    fillSelect(f.hardwareConcurrency, p ? CORES : ['Ngẫu nhiên', ...CORES], p ? fp.hardwareConcurrency : 'Ngẫu nhiên');
+    if (!p) { f.deviceMemory.innerHTML = '<option>Ngẫu nhiên</option><option>2</option><option>4</option><option>8</option>'; f.deviceMemory.value = 'Ngẫu nhiên'; }
+    else { f.deviceMemory.innerHTML = '<option>2</option><option>4</option><option>8</option>'; f.deviceMemory.value = String(fp.deviceMemory); }
+    f.geolocation.value = fp.geolocation;
+    f.webrtc.value = fp.webrtc;
+    f.noiseCanvas.checked = !!fp.noise?.canvas;
+    f.noiseAudio.checked = !!fp.noise?.audio;
+    $('#fp-seed').textContent = p ? `· seed ${fp.seed}` : '· sinh tự động khi lưu';
+    $('#btn-regen-fp').hidden = !p;
+    $('#btn-regen-fp').disabled = !!(p && (p.running || p.busy));
+    syncModeInputs(f);
+    $('#dlg-profile').showModal();
+  }
+
+  $('#form-profile').tzMode.addEventListener('change', () => syncModeInputs($('#form-profile')));
+  $('#form-profile').lcMode.addEventListener('change', () => syncModeInputs($('#form-profile')));
+  $('#btn-new-profile').addEventListener('click', () => openProfileDialog());
+
+  $('#btn-regen-fp').addEventListener('click', async () => {
+    if (!confirm('Sinh fingerprint mới cho profile này? Website sẽ thấy như một máy khác — với tài khoản đã đăng nhập, việc đổi máy đột ngột có thể bị yêu cầu xác minh lại.')) return;
+    try {
+      await api('POST', `/profiles/${state.editingId}/regenerate-fingerprint`);
+      await loadProfiles();
+      openProfileDialog(state.editingId);
+      toast('Đã sinh fingerprint mới', 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  });
+
+  $('#form-profile').addEventListener('submit', async (e) => {
+    const f = e.target;
+    if (e.submitter?.value !== 'save') return;
+    e.preventDefault();
+    const fp = {
+      timezone: f.tzMode.value === 'custom' ? f.tzCustom.value.trim() : f.tzMode.value,
+      locale: f.lcMode.value === 'custom' ? f.lcCustom.value.trim() : f.lcMode.value,
+      geolocation: f.geolocation.value,
+      webrtc: f.webrtc.value,
+      noise: { canvas: f.noiseCanvas.checked, audio: f.noiseAudio.checked },
+    };
+    if (f.screen.value !== 'Ngẫu nhiên') { const [w, h] = f.screen.value.split('x').map(Number); fp.screen = { width: w, height: h }; }
+    if (f.hardwareConcurrency.value !== 'Ngẫu nhiên') fp.hardwareConcurrency = Number(f.hardwareConcurrency.value);
+    if (f.deviceMemory.value !== 'Ngẫu nhiên') fp.deviceMemory = Number(f.deviceMemory.value);
+    const body = {
+      name: f.name.value, group: f.group.value, tags: f.tags.value, notes: f.notes.value,
+      startUrl: f.startUrl.value, proxyId: f.proxyId.value || null, fingerprint: fp,
+    };
+    try {
+      if (state.editingId) await api('PUT', `/profiles/${state.editingId}`, body);
+      else await api('POST', '/profiles', body);
+      $('#dlg-profile').close();
+      const p = state.editingId && state.profiles.find((x) => x.id === state.editingId);
+      toast(p && p.running ? 'Đã lưu. Thay đổi áp dụng từ lần mở tiếp theo.' : 'Đã lưu', 'ok');
+      await loadProfiles();
+    } catch (err) {
+      $('#profile-error').textContent = err.message;
+      $('#profile-error').hidden = false;
+    }
+  });
+
+  // ---------------- bulk create ----------------
+  $('#btn-bulk-create').addEventListener('click', () => {
+    $('#form-bulk').reset();
+    $('#bulk-error').hidden = true;
+    $('#dlg-bulk').showModal();
+  });
+  $('#form-bulk').addEventListener('submit', async (e) => {
+    if (e.submitter?.value !== 'ok') return;
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const r = await api('POST', '/profiles/bulk', {
+        prefix: f.prefix.value, count: Number(f.count.value), group: f.group.value,
+        proxyIds: f.proxyMode.value === 'rr' ? state.proxies.map((p) => p.id) : [],
+      });
+      $('#dlg-bulk').close();
+      toast(`Đã tạo ${r.created} profile`, 'ok');
+      await loadProfiles();
+    } catch (err) { $('#bulk-error').textContent = err.message; $('#bulk-error').hidden = false; }
+  });
+
+  // ---------------- proxies ----------------
+  function checkCell(c) {
+    if (!c) return '<span class="muted">Chưa kiểm tra</span>';
+    if (!c.ok) return `<span class="bad">Lỗi</span><div class="sub">${esc(c.error)}</div>`;
+    return `<span class="ok">${esc(c.ip)}</span> · ${esc(c.country)}<div class="sub">${esc(c.timezone)} · ${c.ms} ms · ${fmtTime(c.checkedAt)}</div>`;
+  }
+  function renderProxies() {
+    $('#proxy-rows').innerHTML = state.proxies.map((p) => `
+      <tr data-id="${p.id}">
+        <td>${p.name ? esc(p.name) : '<span class="muted">—</span>'}</td>
+        <td>${esc(p.type.toUpperCase())}</td>
+        <td><code>${esc(p.host)}:${p.port}</code></td>
+        <td>${p.username ? esc(p.username) + (p.hasPassword ? ' <span class="muted">••••</span>' : '') : '<span class="muted">—</span>'}</td>
+        <td>${checkCell(p.lastCheck)}</td>
+        <td>${p.usedBy} profile</td>
+        <td class="act">
+          <button class="btn small" data-act="check">Kiểm tra</button>
+          <button class="btn small" data-act="edit">Sửa</button>
+          <button class="btn small danger" data-act="delete">Xoá</button>
+        </td>
+      </tr>`).join('');
+    $('#proxies-empty').hidden = state.proxies.length > 0;
+  }
+
+  async function checkProxy(id, row) {
+    const btn = row?.querySelector('[data-act=check]');
+    if (btn) { btn.disabled = true; btn.textContent = 'Đang kiểm tra…'; }
+    try {
+      const r = await api('POST', `/proxies/${id}/check`);
+      const p = state.proxies.find((x) => x.id === id);
+      if (p) p.lastCheck = r;
+    } catch (e) { toast(e.message, 'err'); }
+    renderProxies();
+  }
+
+  $('#proxy-rows').addEventListener('click', async (e) => {
+    const tr = e.target.closest('tr[data-id]');
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (!tr || !act) return;
+    const id = tr.dataset.id;
+    if (act === 'check') checkProxy(id, tr);
+    if (act === 'edit') openProxyDialog(id);
+    if (act === 'delete') {
+      const p = state.proxies.find((x) => x.id === id);
+      if (!confirm(`Xoá proxy ${p.host}:${p.port}?${p.usedBy ? `\n${p.usedBy} profile đang gán proxy này sẽ chuyển sang dùng mạng của máy.` : ''}`)) return;
+      try { await api('DELETE', `/proxies/${id}`); } catch (err) { toast(err.message, 'err'); }
+      await refreshAll();
+    }
+  });
+
+  $('#btn-check-all').addEventListener('click', async () => {
+    const btn = $('#btn-check-all');
+    btn.disabled = true;
+    // ip-api.com miễn phí giới hạn 45 lượt/phút => kiểm tra lần lượt, 2 cái một lúc
+    await runLimited(state.proxies.map((p) => p.id), (id) => checkProxy(id, $(`#proxy-rows tr[data-id="${id}"]`)), 2);
+    btn.disabled = false;
+    toast('Đã kiểm tra xong', 'ok');
+  });
+
+  function openProxyDialog(id = null) {
+    const f = $('#form-proxy');
+    const p = id ? state.proxies.find((x) => x.id === id) : null;
+    state.editingProxyId = id;
+    f.reset();
+    $('#proxy-error').hidden = true;
+    $('#dlg-proxy-title').textContent = p ? 'Sửa proxy' : 'Thêm proxy';
+    if (p) {
+      f.name.value = p.name; f.type.value = p.type; f.host.value = p.host; f.port.value = p.port; f.username.value = p.username;
+      f.password.placeholder = p.hasPassword ? 'Để trống = giữ mật khẩu cũ' : '';
+    } else f.password.placeholder = '';
+    $('#dlg-proxy').showModal();
+  }
+  $('#btn-new-proxy').addEventListener('click', () => openProxyDialog());
+  $('#form-proxy').addEventListener('submit', async (e) => {
+    if (e.submitter?.value !== 'ok') return;
+    e.preventDefault();
+    const f = e.target;
+    const body = { name: f.name.value, type: f.type.value, host: f.host.value.trim(), port: Number(f.port.value), username: f.username.value };
+    if (f.password.value || !state.editingProxyId) body.password = f.password.value;
+    try {
+      const saved = state.editingProxyId ? await api('PUT', `/proxies/${state.editingProxyId}`, body) : await api('POST', '/proxies', body);
+      $('#dlg-proxy').close();
+      await loadProxies();
+      checkProxy(saved.id, $(`#proxy-rows tr[data-id="${saved.id}"]`));
+    } catch (err) { $('#proxy-error').textContent = err.message; $('#proxy-error').hidden = false; }
+  });
+
+  $('#btn-import-proxy').addEventListener('click', () => {
+    $('#form-import').reset();
+    $('#import-error').hidden = true;
+    $('#dlg-import').showModal();
+  });
+  $('#form-import').addEventListener('submit', async (e) => {
+    if (e.submitter?.value !== 'ok') return;
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const r = await api('POST', '/proxies/import', { text: f.text.value, type: f.type.value });
+      if (r.errors.length) { $('#import-error').textContent = `Đã nhập ${r.created}. Lỗi:\n` + r.errors.join('\n'); $('#import-error').hidden = false; }
+      else $('#dlg-import').close();
+      toast(`Đã nhập ${r.created} proxy`, 'ok');
+      await loadProxies();
+    } catch (err) { $('#import-error').textContent = err.message; $('#import-error').hidden = false; }
+  });
+
+  // ---------------- settings ----------------
+  async function loadSettings() {
+    try {
+      const s = await api('GET', '/settings');
+      $('#set-browser').value = s.browserPath;
+      $('#set-detected').textContent = s.detectedBrowser || 'Không tìm thấy — hãy cài Chrome hoặc nhập đường dẫn';
+      $('#set-token').value = s.apiToken;
+      $('#set-datadir').textContent = s.dataDir;
+      const base = location.origin;
+      $('#set-api-url').value = base + '/api';
+      $('#api-example').textContent =
+`// npm i playwright-core
+const { chromium } = require('playwright-core');
+const API = '${base}/api', TOKEN = '<token>';
+const call = (m, p) => fetch(API + p, { method: m,
+  headers: { Authorization: 'Bearer ' + TOKEN } }).then(r => r.json());
+
+const info = await call('POST', '/profiles/<id>/start');
+const browser = await chromium.connectOverCDP(info.wsEndpoint);
+const ctx = browser.contexts()[0];
+const page = ctx.pages()[0] || await ctx.newPage();
+await page.goto('https://example.com');
+// ... xong việc:
+await browser.close();             // chỉ ngắt kết nối script
+await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
+    } catch (e) { toast(e.message, 'err'); }
+  }
+  $('#btn-save-settings').addEventListener('click', async () => {
+    try { await api('PUT', '/settings', { browserPath: $('#set-browser').value }); toast('Đã lưu', 'ok'); loadSettings(); } catch (e) { toast(e.message, 'err'); }
+  });
+  $('#btn-show-token').addEventListener('click', () => {
+    const i = $('#set-token');
+    i.type = i.type === 'password' ? 'text' : 'password';
+    $('#btn-show-token').textContent = i.type === 'password' ? 'Hiện' : 'Ẩn';
+  });
+  $('#btn-copy-token').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('#set-token').value); toast('Đã chép token', 'ok'); } catch { $('#set-token').select(); }
+  });
+
+  $('#btn-stop-all').addEventListener('click', async () => {
+    const n = state.profiles.filter((p) => p.running).length;
+    if (!n || !confirm(`Đóng ${n} profile đang mở?`)) return;
+    try { await api('POST', '/stop-all'); } catch (e) { toast(e.message, 'err'); }
+    await loadProfiles();
+  });
+
+  // ---------------- khởi động + cập nhật trạng thái ----------------
+  if (!token) askToken(); else refreshAll();
+  setInterval(() => {
+    if (document.hidden || !token || $('dialog[open]')) return;
+    loadProfiles().catch(() => {});
+  }, 3000);
+})();

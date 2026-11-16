@@ -1,0 +1,165 @@
+'use strict';
+// API + giao diện web. Dùng chung cho bản desktop (Electron) và chế độ server.
+const path = require('path');
+const crypto = require('crypto');
+const express = require('express');
+const { Store, httpError } = require('./core/store');
+const { Launcher, findBrowser } = require('./core/launcher');
+const fingerprint = require('./core/fingerprint');
+const { checkProxy, parseProxyLines } = require('./core/net');
+
+const DEFAULT_PORT = 47800;
+
+async function createApp({ dataDir, headless = false }) {
+  const store = await Store.open(dataDir);
+  let token = store.getSetting('apiToken');
+  if (!token) {
+    token = crypto.randomBytes(24).toString('hex');
+    store.setSetting('apiToken', token);
+  }
+  const launcher = new Launcher({ store, dataDir, headless });
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '2mb' }));
+  app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html' }));
+
+  // Mọi /api cần token (header Authorization: Bearer <token> hoặc X-Api-Token).
+  app.use('/api', (req, res, next) => {
+    const h = req.get('authorization') || '';
+    const given = h.startsWith('Bearer ') ? h.slice(7) : (req.get('x-api-token') || '');
+    const a = Buffer.from(given);
+    const b = Buffer.from(token);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(401).json({ error: 'Sai hoặc thiếu API token' });
+    next();
+  });
+
+  const wrap = (fn) => (req, res) => Promise.resolve().then(() => fn(req, res)).then(
+    (out) => { if (!res.headersSent) res.json(out === undefined ? { ok: true } : out); },
+    (e) => {
+      const status = e.status || 500;
+      if (status >= 500) console.error('[api]', req.method, req.path, e);
+      res.status(status).json({ error: e.message });
+    },
+  );
+
+  const withStatus = (p) => ({ ...p, running: launcher.status(p.id), busy: launcher.isBusy(p.id) });
+
+  // ---------- profiles ----------
+  app.get('/api/profiles', wrap(() => store.listProfiles().map(withStatus)));
+  app.get('/api/profiles/:id', wrap((req) => {
+    const p = store.getProfile(req.params.id);
+    if (!p) throw httpError(404, 'Không tìm thấy profile');
+    return withStatus(p);
+  }));
+  app.post('/api/profiles', wrap((req) => {
+    const fp = fingerprint.merge(fingerprint.generate(), req.body.fingerprint || {});
+    return withStatus(store.createProfile(req.body, fp));
+  }));
+  // Tạo nhiều profile một lần: { prefix, count, group, proxyIds?: [] (gán xoay vòng) }
+  app.post('/api/profiles/bulk', wrap((req) => {
+    const count = Number(req.body.count);
+    if (!Number.isInteger(count) || count < 1 || count > 500) throw httpError(400, 'Số lượng phải từ 1 đến 500');
+    const prefix = String(req.body.prefix || 'Profile').trim();
+    const proxyIds = Array.isArray(req.body.proxyIds) ? req.body.proxyIds.filter(Boolean) : [];
+    const start = store.listProfiles().length + 1;
+    const created = [];
+    for (let i = 0; i < count; i++) {
+      created.push(store.createProfile({
+        name: `${prefix} ${start + i}`, group: req.body.group, tags: req.body.tags,
+        proxyId: proxyIds.length ? proxyIds[i % proxyIds.length] : null, startUrl: req.body.startUrl,
+      }, fingerprint.merge(fingerprint.generate(), req.body.fingerprint || {})));
+    }
+    return { created: created.length };
+  }));
+  app.put('/api/profiles/:id', wrap((req) => {
+    const cur = store.getProfile(req.params.id);
+    if (!cur) throw httpError(404, 'Không tìm thấy profile');
+    const patch = { ...req.body };
+    delete patch.id;
+    if (req.body.fingerprint) patch.fingerprint = fingerprint.merge(cur.fingerprint, req.body.fingerprint);
+    return withStatus(store.updateProfile(req.params.id, patch));
+  }));
+  app.post('/api/profiles/:id/regenerate-fingerprint', wrap((req) => {
+    const cur = store.getProfile(req.params.id);
+    if (!cur) throw httpError(404, 'Không tìm thấy profile');
+    if (launcher.isBusy(cur.id)) throw httpError(409, 'Đóng profile trước khi đổi fingerprint');
+    // giữ các lựa chọn của người dùng (múi giờ, ngôn ngữ...), chỉ sinh lại phần phần cứng/seed
+    const keep = { timezone: cur.fingerprint.timezone, locale: cur.fingerprint.locale, geolocation: cur.fingerprint.geolocation, noise: cur.fingerprint.noise, webrtc: cur.fingerprint.webrtc };
+    return withStatus(store.updateProfile(cur.id, { fingerprint: fingerprint.merge(fingerprint.generate(), keep) }));
+  }));
+  app.delete('/api/profiles/:id', wrap((req) => {
+    const id = req.params.id;
+    if (!store.getProfile(id)) throw httpError(404, 'Không tìm thấy profile');
+    if (launcher.isBusy(id)) throw httpError(409, 'Profile đang mở, hãy đóng trước khi xoá');
+    store.deleteProfile(id);
+    launcher.removeProfileData(id);
+  }));
+
+  // ---------- mở / đóng (cũng là API tự động hoá) ----------
+  app.post('/api/profiles/:id/start', wrap((req) => launcher.start(req.params.id)));
+  app.post('/api/profiles/:id/stop', wrap(async (req) => ({ stopped: await launcher.stop(req.params.id) })));
+  app.get('/api/running', wrap(() => launcher.listRunning()));
+  app.post('/api/stop-all', wrap(async () => { await launcher.stopAll(); }));
+
+  // ---------- proxies ----------
+  app.get('/api/proxies', wrap(() => store.listProxies()));
+  app.post('/api/proxies', wrap((req) => store.createProxy(req.body)));
+  app.post('/api/proxies/import', wrap((req) => {
+    const { proxies, errors } = parseProxyLines(req.body.text, req.body.type || 'http');
+    let created = 0;
+    for (const p of proxies) {
+      try { store.createProxy(p); created++; } catch (e) { errors.push(`${p.host}:${p.port} — ${e.message}`); }
+    }
+    return { created, errors };
+  }));
+  app.put('/api/proxies/:id', wrap((req) => store.updateProxy(req.params.id, req.body)));
+  app.delete('/api/proxies/:id', wrap((req) => {
+    const inUse = store.listProfiles().filter((p) => p.proxyId === req.params.id && launcher.isBusy(p.id));
+    if (inUse.length) throw httpError(409, `Proxy đang được dùng bởi profile đang mở: ${inUse.map((p) => p.name).join(', ')}`);
+    store.deleteProxy(req.params.id);
+  }));
+  app.post('/api/proxies/:id/check', wrap(async (req) => {
+    const p = store.getProxy(req.params.id, true);
+    if (!p) throw httpError(404, 'Không tìm thấy proxy');
+    const result = await checkProxy(p);
+    store.setProxyCheck(p.id, result);
+    return result;
+  }));
+
+  // ---------- cài đặt ----------
+  app.get('/api/settings', wrap(() => {
+    const browserPath = store.getSetting('browserPath', '');
+    let detected = null;
+    try { detected = findBrowser(browserPath); } catch (e) { detected = null; }
+    return { browserPath, detectedBrowser: detected, apiToken: token, dataDir };
+  }));
+  app.put('/api/settings', wrap((req) => {
+    if (req.body.browserPath !== undefined) {
+      const bp = String(req.body.browserPath || '').trim();
+      if (bp) findBrowser(bp); // báo lỗi nếu đường dẫn sai
+      store.setSetting('browserPath', bp);
+    }
+  }));
+
+  app.use('/api', (req, res) => res.status(404).json({ error: 'Không có API này' }));
+
+  return { app, store, launcher, token };
+}
+
+// Khởi động HTTP server; nếu cổng mặc định bận thì lấy cổng ngẫu nhiên.
+function listen(app, { host = '127.0.0.1', port = DEFAULT_PORT } = {}) {
+  return new Promise((resolve, reject) => {
+    const tryListen = (p, fallback) => {
+      const srv = app.listen(p, host);
+      srv.once('listening', () => resolve(srv));
+      srv.once('error', (e) => {
+        if (e.code === 'EADDRINUSE' && fallback) return tryListen(0, false);
+        reject(e);
+      });
+    };
+    tryListen(port, port !== 0);
+  });
+}
+
+module.exports = { createApp, listen, DEFAULT_PORT };
