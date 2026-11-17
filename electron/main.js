@@ -77,7 +77,7 @@ if (!app.requestSingleInstanceLock()) {
       height: 820,
       minWidth: 900,
       minHeight: 560,
-      title: 'LA Profile Browser',
+      title: `LA Profile Browser ${app.getVersion()}`,
       autoHideMenuBar: true,
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
     });

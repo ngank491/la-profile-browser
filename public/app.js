@@ -617,6 +617,7 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
   function renderUpdate() {
     if (!upd) return;
     $('#app-version').textContent = 'v' + upd.current;
+    document.title = `LA Profile Browser ${upd.current}`;
     const pill = $('#update-pill');
     pill.hidden = !upd.available;
     pill.textContent = `⬆ Có bản ${upd.latest}`;
