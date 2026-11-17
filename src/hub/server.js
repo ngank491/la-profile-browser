@@ -127,6 +127,9 @@ function createHubApp({ dataDir, token }) {
     for (const r of list) {
       if (!['profile', 'proxy', 'meta'].includes(r.kind) || !ID_RE.test(String(r.id))) continue;
       if (typeof r.updatedAt !== 'string' || typeof r.blob !== 'string' || r.blob.length > 1e6) continue;
+      // mốc thời gian ở tương lai xa sẽ "khoá chết" bản ghi theo last-write-wins => từ chối
+      const t = Date.parse(r.updatedAt);
+      if (!Number.isFinite(t) || t > Date.now() + 24 * 3600 * 1000) continue;
       const key = `${r.kind}:${r.id}`;
       const cur = st.s.records[key];
       // meta (vd keycheck) chỉ ghi lần đầu, không cho máy khác đè => phát hiện sai khoá

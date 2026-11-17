@@ -262,7 +262,10 @@ async function inPage(info, url, fn) {
     fs.mkdirSync(path.join(A.dataDir, 'profiles', Q.id), { recursive: true });
     const forged = [{ kind: 'profile', id: Q.id, updatedAt: '2999-01-01T00:00:00.000Z', deleted: true, blob: 'v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' }];
     const r = await fetch(`${hubUrl}/hub/v1/catalog`, { method: 'POST', headers: { Authorization: `Bearer ${hubToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ records: forged }) });
-    assert.strictEqual((await r.json()).applied, 1);
+    assert.strictEqual((await r.json()).applied, 0, 'hub phải từ chối mốc thời gian ở tương lai xa');
+    forged[0].updatedAt = new Date().toISOString(); // lệnh xoá giả với mốc hợp lệ: hub nhận, máy khách phải bỏ qua
+    const r2 = await fetch(`${hubUrl}/hub/v1/catalog`, { method: 'POST', headers: { Authorization: `Bearer ${hubToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ records: forged }) });
+    assert.strictEqual((await r2.json()).applied, 1);
     await A.call('POST', '/sync/now');
     assert.ok((await A.call('GET', '/profiles')).some((x) => x.id === Q.id), 'profile bị xoá bởi lệnh giả');
     assert.ok(fs.existsSync(path.join(A.dataDir, 'profiles', Q.id)), 'thư mục bị xoá bởi lệnh giả');
