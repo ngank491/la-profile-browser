@@ -15,7 +15,7 @@
       <button class="tab" data-tab="proxies" role="tab">Proxy</button>
       <button class="tab" data-tab="settings" role="tab">Cài đặt &amp; API</button>
     </nav>
-    <div class="topstats"><span id="stat-running">0</span> đang mở / <span id="stat-total">0</span> profile
+    <div class="topstats"><span class="syncpill" id="sync-pill" hidden></span><span id="stat-running">0</span> đang mở / <span id="stat-total">0</span> profile
       <button class="btn small ghost" id="btn-stop-all" title="Đóng mọi profile đang mở">Đóng tất cả</button>
     </div>
   </header>
@@ -94,6 +94,32 @@
             <div class="row"><input id="set-token" type="password" readonly><button class="btn small" id="btn-show-token">Hiện</button><button class="btn small" id="btn-copy-token">Chép</button></div>
           </label>
           <pre class="code" id="api-example"></pre>
+        </div>
+        <div class="card wide" id="sync-card">
+          <h3>Đồng bộ nhiều máy</h3>
+          <p class="muted">Profile, proxy và dữ liệu đăng nhập được mã hoá trên máy này bằng <b>khoá đồng bộ</b> trước khi gửi lên hub; hub không đọc được. Mỗi profile chỉ mở trên một máy tại một thời điểm.</p>
+          <p id="sync-status" class="muted">—</p>
+          <div class="formgrid">
+            <label>Địa chỉ hub <input id="sync-url" placeholder="http://192.168.1.8:8094"></label>
+            <label>Token của hub <input id="sync-token" type="password" autocomplete="off"></label>
+            <label>Tên máy này <input id="sync-device" maxlength="80"></label>
+            <label>Khoá đồng bộ <input id="sync-key-state" readonly></label>
+          </div>
+          <div class="row wrap">
+            <button class="btn primary" id="btn-sync-save">Lưu</button>
+            <button class="btn" id="btn-sync-test">Kiểm tra kết nối</button>
+            <button class="btn" id="btn-sync-genkey">Tạo khoá mới</button>
+            <button class="btn" id="btn-sync-toggle">Bật đồng bộ</button>
+            <button class="btn" id="btn-sync-now">Đồng bộ ngay</button>
+          </div>
+          <details class="sub-details">
+            <summary>Thêm máy khác (mã kết nối)</summary>
+            <p class="muted">Máy đã đồng bộ: bấm <b>Hiện mã</b> rồi gửi mã cho máy mới qua kênh riêng tư (mã chứa token và khoá đồng bộ, ai có mã là đọc được dữ liệu). Máy mới: dán mã vào ô bên dưới.</p>
+            <div class="row wrap"><button class="btn small" id="btn-sync-showcode">Hiện mã của máy này</button><button class="btn small" id="btn-sync-copycode" hidden>Chép mã</button></div>
+            <textarea id="sync-code-out" rows="2" readonly hidden spellcheck="false"></textarea>
+            <label class="block">Dán mã kết nối từ máy khác <textarea id="sync-code-in" rows="2" spellcheck="false" placeholder="lapb1.…"></textarea></label>
+            <button class="btn small" id="btn-sync-usecode">Kết nối bằng mã này</button>
+          </details>
         </div>
         <div class="card">
           <h3>Dữ liệu</h3>
@@ -200,6 +226,22 @@
       <h2 id="pick-title"></h2>
       <div id="pick-body"></div>
       <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Huỷ</button><button class="btn primary" value="ok">Áp dụng</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-conflict">
+    <form method="dialog">
+      <h2>Xung đột đồng bộ</h2>
+      <p id="conflict-text"></p>
+      <ul class="muted">
+        <li><b>Lấy bản trên hub</b>: dùng dữ liệu từ máy khác, bỏ thay đổi chưa đồng bộ trên máy này.</li>
+        <li><b>Giữ bản máy này</b>: đẩy dữ liệu máy này lên hub, đè bản của máy khác.</li>
+      </ul>
+      <div class="dlg-actions">
+        <button class="btn" value="cancel">Để sau</button>
+        <button class="btn" value="local">Giữ bản máy này</button>
+        <button class="btn primary" value="remote">Lấy bản trên hub</button>
+      </div>
     </form>
   </dialog>
 

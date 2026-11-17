@@ -7,6 +7,7 @@ const { Store, httpError } = require('./core/store');
 const { Launcher, findBrowser } = require('./core/launcher');
 const fingerprint = require('./core/fingerprint');
 const { checkProxy, parseProxyLines } = require('./core/net');
+const { SyncClient } = require('./core/sync');
 
 const DEFAULT_PORT = 47800;
 
@@ -18,6 +19,10 @@ async function createApp({ dataDir, headless = false }) {
     store.setSetting('apiToken', token);
   }
   const launcher = new Launcher({ store, dataDir, headless });
+  const sync = new SyncClient({ store, dataDir });
+  sync.launcher = launcher;
+  launcher.sync = sync;
+  sync.start();
 
   const app = express();
   app.disable('x-powered-by');
@@ -39,11 +44,14 @@ async function createApp({ dataDir, headless = false }) {
     (e) => {
       const status = e.status || 500;
       if (status >= 500) console.error('[api]', req.method, req.path, e);
-      res.status(status).json({ error: e.message });
+      res.status(status).json({ error: e.message, ...(e.lock ? { lock: e.lock } : {}), ...(status === 503 && /hub/.test(e.message) ? { hubOffline: true } : {}) });
     },
   );
 
-  const withStatus = (p) => ({ ...p, running: launcher.status(p.id), busy: launcher.isBusy(p.id) });
+  const withStatus = (p) => ({
+    ...p, running: launcher.status(p.id), busy: launcher.isBusy(p.id),
+    sync: sync.enabled() ? sync.statusFor(p.id) : null,
+  });
 
   // ---------- profiles ----------
   app.get('/api/profiles', wrap(() => store.listProfiles().map(withStatus)));
@@ -97,7 +105,15 @@ async function createApp({ dataDir, headless = false }) {
   }));
 
   // ---------- mở / đóng (cũng là API tự động hoá) ----------
-  app.post('/api/profiles/:id/start', wrap((req) => launcher.start(req.params.id)));
+  // ?force=1: mở dù máy khác đang giữ khoá; ?offline=1: mở không đồng bộ khi hub mất kết nối
+  app.post('/api/profiles/:id/start', wrap((req) => launcher.start(req.params.id, {
+    force: req.query.force === '1' || req.body?.force === true,
+    offline: req.query.offline === '1' || req.body?.offline === true,
+  })));
+  app.post('/api/profiles/:id/sync/resolve', wrap((req) => {
+    if (!sync.enabled()) throw httpError(400, 'Chưa bật đồng bộ');
+    return sync.resolve(req.params.id, req.body.use);
+  }));
   app.post('/api/profiles/:id/stop', wrap(async (req) => ({ stopped: await launcher.stop(req.params.id) })));
   app.get('/api/running', wrap(() => launcher.listRunning()));
   app.post('/api/stop-all', wrap(async () => { await launcher.stopAll(); }));
@@ -142,9 +158,36 @@ async function createApp({ dataDir, headless = false }) {
     }
   }));
 
+  // ---------- đồng bộ nhiều máy ----------
+  app.get('/api/sync', wrap(() => sync.publicConfig()));
+  app.put('/api/sync', wrap((req) => { sync.configure(req.body || {}); return sync.publicConfig(); }));
+  // Đổi khoá khi đã có => các máy khác phải nhập lại mã kết nối, nên bắt buộc xác nhận.
+  app.post('/api/sync/generate-key', wrap((req) => {
+    if (sync.cfg.key && req.body?.replace !== true) throw httpError(400, 'Máy này đã có khoá đồng bộ');
+    sync.generateKey();
+    return sync.publicConfig();
+  }));
+  app.get('/api/sync/connect-code', wrap(() => ({ code: sync.connectCode() })));
+  app.post('/api/sync/connect-code', wrap(async (req) => {
+    sync.useConnectCode(req.body.code);
+    await sync.syncCatalog();
+    return sync.publicConfig();
+  }));
+  app.post('/api/sync/test', wrap(async () => {
+    const t = Date.now();
+    await sync.ping();
+    return { ok: true, ms: Date.now() - t };
+  }));
+  app.post('/api/sync/now', wrap(async () => {
+    if (!sync.enabled()) throw httpError(400, 'Chưa bật đồng bộ');
+    const r = await sync.syncCatalog();
+    await sync.retryDirty();
+    return { ...r, ...sync.publicConfig() };
+  }));
+
   app.use('/api', (req, res) => res.status(404).json({ error: 'Không có API này' }));
 
-  return { app, store, launcher, token };
+  return { app, store, launcher, sync, token };
 }
 
 // Khởi động HTTP server; nếu cổng mặc định bận thì lấy cổng ngẫu nhiên.

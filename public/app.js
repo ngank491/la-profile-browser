@@ -31,7 +31,12 @@
     });
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) { askToken(); throw new Error(data.error || 'Cần API token'); }
-    if (!res.ok) throw new Error(data.error || `Lỗi ${res.status}`);
+    if (!res.ok) {
+      const e = new Error(data.error || `Lỗi ${res.status}`);
+      e.status = res.status;
+      e.body = data;
+      throw e;
+    }
     return data;
   }
 
@@ -59,7 +64,7 @@
     $$('.tab').forEach((x) => x.classList.toggle('active', x === t));
     $$('.panel').forEach((p) => { p.hidden = p.id !== 'tab-' + t.dataset.tab; });
     if (t.dataset.tab === 'proxies') loadProxies();
-    if (t.dataset.tab === 'settings') loadSettings();
+    if (t.dataset.tab === 'settings') { loadSettings(); loadSync(); }
   }));
 
   // ---------------- data ----------------
@@ -109,14 +114,30 @@
     $('#groups-list').innerHTML = groups.map((g) => `<option value="${esc(g)}">`).join('');
   }
 
+  function syncTag(p) {
+    const s = p.sync;
+    if (!s) return '';
+    if (s.conflict) return '<div class="tag-conflict">⚠ Xung đột đồng bộ</div>';
+    if (s.syncing) return '<div class="tag-sync">⟳ Đang đồng bộ…</div>';
+    if (s.lockedBy && !p.running) return `<div class="tag-lock">🔒 Đang mở ở máy “${esc(s.lockedBy)}”</div>`;
+    if (s.offline) return '<div class="tag-sync">Mở offline (chưa đồng bộ)</div>';
+    if (s.dirty && !p.running) return '<div class="tag-sync">Chưa đẩy lên hub</div>';
+    const v = Math.max(s.version, s.remoteVersion);
+    return v ? `<div class="tag-sync">☁ v${v}${s.remoteVersion > s.version ? ' (máy khác mới hơn)' : ''}</div>` : '';
+  }
+
   function statusCell(p) {
+    return statusMain(p) + syncTag(p);
+  }
+  function statusMain(p) {
     if (p.running) {
       const r = p.running;
       const where = r.ip ? `${esc(r.ip)} · ${esc(r.countryCode || '')}` : 'mạng của máy';
       const tz = r.timezone === 'system' ? 'giờ của máy' : r.timezone;
       return `<span class="dot on"></span>Đang mở<div class="sub">${where} · ${esc(tz)}</div>`;
     }
-    if (p.busy) return '<span class="dot busy"></span>Đang mở…';
+    if (p.busy && !(p.sync && p.sync.syncing)) return '<span class="dot busy"></span>Đang mở…';
+    if (p.sync && p.sync.lockedBy) return '<span class="dot lock"></span><span class="muted">Đóng ở máy này</span>';
     return '<span class="dot"></span><span class="muted">Đóng</span>';
   }
 
@@ -145,6 +166,7 @@
         <td>${statusCell(p)}</td>
         <td class="muted">${fmtTime(p.lastOpenedAt)}</td>
         <td class="act">
+          ${p.sync && p.sync.conflict && !p.running ? '<button class="btn small danger" data-act="resolve">Giải quyết</button>' : ''}
           ${p.running ? '<button class="btn small stop" data-act="stop">Đóng</button>'
             : `<button class="btn small go" data-act="start" ${p.busy ? 'disabled' : ''}>Mở</button>`}
           <button class="btn small" data-act="edit">Sửa</button>
@@ -179,16 +201,54 @@
     renderProfiles();
   });
 
-  async function startProfile(id) {
+  async function startProfile(id, query = '') {
     const p = state.profiles.find((x) => x.id === id);
     if (p) { p.busy = true; renderProfiles(); }
     try {
-      const info = await api('POST', `/profiles/${id}/start`);
-      toast(`Đã mở “${info.name}”${info.ip ? ` — IP ${info.ip} (${info.country})` : ''}`, 'ok');
+      const info = await api('POST', `/profiles/${id}/start${query}`);
+      let extra = info.ip ? ` — IP ${info.ip} (${info.country})` : '';
+      if (info.sync?.restored) extra += ' · đã tải dữ liệu mới từ hub';
+      if (info.sync?.tookOverFrom) extra += ` · đã giành quyền từ máy “${info.sync.tookOverFrom}”`;
+      toast(`Đã mở “${info.name}”${extra}`, 'ok');
     } catch (e) {
-      toast(`${p ? p.name + ': ' : ''}${e.message}`, 'err');
+      const name = p ? p.name : id;
+      if (e.status === 423 && !query) {
+        const l = e.body.lock || {};
+        const since = l.at ? ` từ ${fmtTime(new Date(l.at).toISOString())}` : '';
+        if (confirm(`“${name}” đang mở trên máy “${l.deviceName}”${since}.\n\nChỉ mở cưỡng bức nếu máy kia đã tắt/treo. Nếu máy kia vẫn đang dùng, thay đổi của nó sẽ không được đẩy lên hub (bị đánh dấu xung đột).\n\nMở cưỡng bức?`)) {
+          return startProfile(id, '?force=1');
+        }
+      } else if (e.status === 503 && e.body.hubOffline && !query) {
+        if (confirm(`${e.message}.\n\nMở “${name}” không đồng bộ? Dữ liệu sẽ được đẩy lên khi có mạng lại; nếu trong lúc đó máy khác cũng dùng profile này sẽ phát sinh xung đột.`)) {
+          return startProfile(id, '?offline=1');
+        }
+      } else if (e.status === 409 && /Xung đột/.test(e.message)) {
+        await loadProfiles();
+        return resolveConflict(id);
+      } else {
+        toast(`${name}: ${e.message}`, 'err');
+      }
     }
     await loadProfiles();
+  }
+
+  function resolveConflict(id) {
+    const p = state.profiles.find((x) => x.id === id);
+    const c = p?.sync?.conflict || {};
+    $('#conflict-text').textContent = `Profile “${p ? p.name : id}”: máy này có thay đổi chưa đồng bộ (dựa trên phiên bản ${c.localVersion ?? '?'}), trong khi hub đã có phiên bản ${c.remoteVersion ?? 'mới hơn'} từ máy khác.`;
+    const dlg = $('#dlg-conflict');
+    dlg.returnValue = '';
+    dlg.onclose = async () => {
+      const use = dlg.returnValue;
+      if (use !== 'local' && use !== 'remote') return;
+      if (use === 'local' && !confirm('Đè dữ liệu của máy khác trên hub bằng bản của máy này?')) return;
+      try {
+        await api('POST', `/profiles/${id}/sync/resolve`, { use });
+        toast(use === 'remote' ? 'Đã lấy bản trên hub' : 'Đã đẩy bản máy này lên hub', 'ok');
+      } catch (e) { toast(e.message, 'err'); }
+      loadProfiles();
+    };
+    dlg.showModal();
   }
   async function stopProfile(id) {
     try { await api('POST', `/profiles/${id}/stop`); } catch (e) { toast(e.message, 'err'); }
@@ -217,6 +277,7 @@
     if (act === 'stop') stopProfile(id);
     if (act === 'edit') openProfileDialog(id);
     if (act === 'delete') deleteProfiles([id]);
+    if (act === 'resolve') resolveConflict(id);
   });
   $('#profile-rows').addEventListener('dblclick', (e) => {
     const tr = e.target.closest('tr[data-id]');
@@ -531,6 +592,73 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
     try { await navigator.clipboard.writeText($('#set-token').value); toast('Đã chép token', 'ok'); } catch { $('#set-token').select(); }
   });
 
+  // ---------------- đồng bộ ----------------
+  let syncCfg = null;
+  function renderSyncPill() {
+    const pill = $('#sync-pill');
+    if (!syncCfg || !syncCfg.enabled) { pill.hidden = true; return; }
+    pill.hidden = false;
+    const bad = !!syncCfg.lastError || !syncCfg.connected;
+    pill.className = 'syncpill ' + (bad ? 'bad' : 'ok');
+    pill.textContent = bad ? '☁ Đồng bộ lỗi' : '☁ Đã đồng bộ';
+    pill.title = syncCfg.lastError || (syncCfg.lastSyncAt ? `Lần cuối: ${fmtTime(syncCfg.lastSyncAt)}` : '');
+  }
+  async function loadSync() {
+    try { syncCfg = await api('GET', '/sync'); } catch { return; }
+    renderSyncPill();
+    const c = syncCfg;
+    if (document.activeElement !== $('#sync-url')) $('#sync-url').value = c.url;
+    $('#sync-token').placeholder = c.hasToken ? 'Đã lưu (để trống = giữ nguyên)' : '';
+    if (document.activeElement !== $('#sync-device')) $('#sync-device').value = c.deviceName;
+    $('#sync-key-state').value = c.hasKey ? 'Đã có khoá trên máy này' : 'Chưa có — tạo mới (máy đầu tiên) hoặc dán mã kết nối';
+    $('#btn-sync-genkey').textContent = c.hasKey ? 'Đổi khoá…' : 'Tạo khoá mới';
+    $('#btn-sync-toggle').textContent = c.enabled ? 'Tắt đồng bộ' : 'Bật đồng bộ';
+    $('#btn-sync-now').disabled = !c.enabled;
+    const parts = [];
+    parts.push(c.enabled ? (c.connected ? '<span class="ok">● Đang bật, đã kết nối hub</span>' : '<span class="bad">● Đang bật, chưa kết nối được hub</span>') : '● Đang tắt');
+    if (c.lastSyncAt) parts.push(`lần cuối ${fmtTime(c.lastSyncAt)}`);
+    parts.push(`máy: <b>${esc(c.deviceName)}</b>`);
+    if (c.lastError) parts.push(`<span class="bad">${esc(c.lastError)}</span>`);
+    $('#sync-status').innerHTML = parts.join(' · ');
+  }
+  async function syncAction(fn, okMsg) {
+    try { const r = await fn(); if (okMsg) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg, 'ok'); } catch (e) { toast(e.message, 'err'); }
+    await loadSync();
+    loadProfiles().catch(() => {});
+    loadProxies().catch(() => {});
+  }
+  $('#btn-sync-save').addEventListener('click', () => syncAction(() => {
+    const body = { url: $('#sync-url').value, deviceName: $('#sync-device').value };
+    if ($('#sync-token').value) body.token = $('#sync-token').value;
+    $('#sync-token').value = '';
+    return api('PUT', '/sync', body);
+  }, 'Đã lưu cấu hình đồng bộ'));
+  $('#btn-sync-test').addEventListener('click', () => syncAction(() => api('POST', '/sync/test'), (r) => `Kết nối hub tốt (${r.ms} ms)`));
+  $('#btn-sync-genkey').addEventListener('click', () => {
+    const replace = !!(syncCfg && syncCfg.hasKey);
+    if (replace && !confirm('Đổi khoá đồng bộ? Mọi máy khác phải nhập lại mã kết nối mới, và dữ liệu đang có trên hub (mã hoá bằng khoá cũ) sẽ không đọc được nữa. Chỉ làm khi chuyển sang hub mới.')) return;
+    if (!replace && !confirm('Tạo khoá đồng bộ mới? Chỉ làm việc này trên MÁY ĐẦU TIÊN. Các máy sau dùng mã kết nối từ máy này.')) return;
+    syncAction(() => api('POST', '/sync/generate-key', { replace }), 'Đã tạo khoá. Bấm “Bật đồng bộ” để bắt đầu.');
+  });
+  $('#btn-sync-toggle').addEventListener('click', () => syncAction(() => api('PUT', '/sync', { enabled: !(syncCfg && syncCfg.enabled) }),
+    () => (syncCfg && !syncCfg.enabled ? 'Đã bật đồng bộ' : 'Đã tắt đồng bộ')));
+  $('#btn-sync-now').addEventListener('click', () => syncAction(() => api('POST', '/sync/now'), (r) => `Đã đồng bộ: đẩy ${r.pushed}, nhận ${r.pulled} thay đổi`));
+  $('#btn-sync-showcode').addEventListener('click', () => syncAction(async () => {
+    const r = await api('GET', '/sync/connect-code');
+    $('#sync-code-out').value = r.code;
+    $('#sync-code-out').hidden = false;
+    $('#btn-sync-copycode').hidden = false;
+  }));
+  $('#btn-sync-copycode').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('#sync-code-out').value); toast('Đã chép mã kết nối', 'ok'); } catch { $('#sync-code-out').select(); }
+  });
+  $('#btn-sync-usecode').addEventListener('click', () => {
+    const code = $('#sync-code-in').value.trim();
+    if (!code) return;
+    if (syncCfg && syncCfg.hasKey && !confirm('Máy này đã có cấu hình đồng bộ. Thay bằng mã mới?')) return;
+    syncAction(async () => { const r = await api('POST', '/sync/connect-code', { code }); $('#sync-code-in').value = ''; return r; }, 'Đã kết nối và tải danh sách profile từ hub');
+  });
+
   $('#btn-stop-all').addEventListener('click', async () => {
     const n = state.profiles.filter((p) => p.running).length;
     if (!n || !confirm(`Đóng ${n} profile đang mở?`)) return;
@@ -539,7 +667,8 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
   });
 
   // ---------------- khởi động + cập nhật trạng thái ----------------
-  if (!token) askToken(); else refreshAll();
+  if (!token) askToken(); else { refreshAll(); loadSync(); }
+  setInterval(() => { if (!document.hidden && token) loadSync(); }, 10000);
   setInterval(() => {
     if (document.hidden || !token || $('dialog[open]')) return;
     loadProfiles().catch(() => {});

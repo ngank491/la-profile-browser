@@ -1,0 +1,202 @@
+'use strict';
+// Sync hub: kho trung tâm cho nhiều máy chạy LA Profile Browser.
+//
+// Hub KHÔNG đọc được dữ liệu: mọi bản ghi (profile, proxy) và gói dữ liệu profile đều được
+// máy khách mã hoá bằng khoá đồng bộ trước khi gửi. Hub chỉ biết id, thời điểm sửa, phiên bản,
+// và ai đang giữ khoá profile.
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const express = require('express');
+
+const LOCK_TTL_MS = 120 * 1000; // không có heartbeat trong 2 phút => khoá hết hạn
+const KEEP_VERSIONS = 2;
+const MAX_BUNDLE_BYTES = 4 * 1024 ** 3;
+const ID_RE = /^[a-z0-9_-]{1,64}$/i;
+
+class HubState {
+  constructor(dir) {
+    this.dir = dir;
+    this.file = path.join(dir, 'state.json');
+    fs.mkdirSync(path.join(dir, 'bundles'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'tmp'), { recursive: true });
+    this.s = fs.existsSync(this.file)
+      ? JSON.parse(fs.readFileSync(this.file, 'utf8'))
+      : { rev: 0, records: {}, bundles: {}, locks: {} };
+  }
+  save() {
+    const tmp = this.file + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(this.s));
+    fs.renameSync(tmp, this.file);
+  }
+  bundleDir(id) { return path.join(this.dir, 'bundles', id); }
+
+  activeLock(id) {
+    const l = this.s.locks[id];
+    if (!l) return null;
+    if (Date.now() - l.heartbeatAt > LOCK_TTL_MS) return { ...l, stale: true };
+    return l;
+  }
+  publicLocks() {
+    const out = {};
+    for (const id of Object.keys(this.s.locks)) {
+      const l = this.activeLock(id);
+      if (l && !l.stale) out[id] = { deviceId: l.deviceId, deviceName: l.deviceName, at: l.at };
+    }
+    return out;
+  }
+}
+
+function createHubApp({ dataDir, token }) {
+  const st = new HubState(dataDir);
+  const app = express();
+  app.disable('x-powered-by');
+
+  app.use('/hub', (req, res, next) => {
+    const h = req.get('authorization') || '';
+    const given = Buffer.from(h.startsWith('Bearer ') ? h.slice(7) : '');
+    const want = Buffer.from(token);
+    if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) {
+      return res.status(401).json({ error: 'Sai token của hub' });
+    }
+    next();
+  });
+
+  const json = express.json({ limit: '20mb' });
+  const fail = (res, status, error, extra = {}) => res.status(status).json({ error, ...extra });
+  const checkId = (req, res, next) => (ID_RE.test(req.params.id) ? next() : fail(res, 400, 'id không hợp lệ'));
+
+  app.get('/hub/v1/ping', (req, res) => res.json({ ok: true, rev: st.s.rev, time: Date.now() }));
+
+  // ---------- catalog: bản ghi profile/proxy đã mã hoá, last-write-wins theo updatedAt ----------
+  app.get('/hub/v1/catalog', (req, res) => {
+    const since = Number(req.query.since) || 0;
+    const records = Object.values(st.s.records).filter((r) => r.rev > since);
+    res.json({ rev: st.s.rev, records, locks: st.publicLocks(), versions: Object.fromEntries(Object.entries(st.s.bundles).map(([k, v]) => [k, v.version])) });
+  });
+
+  app.post('/hub/v1/catalog', json, (req, res) => {
+    const list = Array.isArray(req.body.records) ? req.body.records : [];
+    let applied = 0;
+    for (const r of list) {
+      if (!['profile', 'proxy', 'meta'].includes(r.kind) || !ID_RE.test(String(r.id))) continue;
+      if (typeof r.updatedAt !== 'string' || (r.blob != null && typeof r.blob !== 'string')) continue;
+      const key = `${r.kind}:${r.id}`;
+      const cur = st.s.records[key];
+      // meta (vd keycheck) chỉ ghi lần đầu, không cho máy khác đè => phát hiện sai khoá
+      if (r.kind === 'meta' && cur) continue;
+      if (cur && cur.updatedAt >= r.updatedAt) continue;
+      st.s.rev += 1;
+      st.s.records[key] = { kind: r.kind, id: r.id, updatedAt: r.updatedAt, deleted: !!r.deleted, blob: r.deleted ? null : r.blob, rev: st.s.rev };
+      applied += 1;
+      if (r.kind === 'profile' && r.deleted) {
+        fs.rmSync(st.bundleDir(r.id), { recursive: true, force: true });
+        delete st.s.bundles[r.id];
+        delete st.s.locks[r.id];
+      }
+    }
+    if (applied) st.save();
+    res.json({ rev: st.s.rev, applied });
+  });
+
+  // ---------- khoá profile: mỗi profile chỉ mở trên một máy ----------
+  app.get('/hub/v1/profiles/:id/state', checkId, (req, res) => {
+    const b = st.s.bundles[req.params.id];
+    res.json({ version: b ? b.version : 0, sha256: b?.sha256 || null, size: b?.size || 0, uploadedAt: b?.uploadedAt || null, uploadedBy: b?.deviceName || null, lock: st.activeLock(req.params.id) });
+  });
+
+  app.post('/hub/v1/profiles/:id/lock', checkId, json, (req, res) => {
+    const { deviceId, deviceName, force } = req.body || {};
+    if (!deviceId) return fail(res, 400, 'Thiếu deviceId');
+    const id = req.params.id;
+    const rec = st.s.records[`profile:${id}`];
+    if (rec && rec.deleted) return fail(res, 410, 'Profile đã bị xoá trên hub');
+    const cur = st.activeLock(id);
+    if (cur && !cur.stale && cur.deviceId !== deviceId && !force) {
+      return fail(res, 423, `Profile đang mở trên máy “${cur.deviceName}”`, { lock: cur });
+    }
+    const now = Date.now();
+    st.s.locks[id] = { deviceId, deviceName: String(deviceName || deviceId).slice(0, 80), at: cur && cur.deviceId === deviceId ? cur.at : now, heartbeatAt: now };
+    st.save();
+    const b = st.s.bundles[id];
+    res.json({ lock: st.s.locks[id], version: b ? b.version : 0, tookOverFrom: cur && cur.deviceId !== deviceId ? cur.deviceName : null });
+  });
+
+  app.post('/hub/v1/profiles/:id/heartbeat', checkId, json, (req, res) => {
+    const l = st.s.locks[req.params.id];
+    if (!l || l.deviceId !== req.body?.deviceId) return fail(res, 409, 'Máy này không còn giữ khoá profile (đã bị máy khác mở cưỡng bức?)');
+    l.heartbeatAt = Date.now();
+    st.save();
+    res.json({ ok: true });
+  });
+
+  app.post('/hub/v1/profiles/:id/unlock', checkId, json, (req, res) => {
+    const l = st.s.locks[req.params.id];
+    if (l && l.deviceId === req.body?.deviceId) { delete st.s.locks[req.params.id]; st.save(); }
+    res.json({ ok: true });
+  });
+
+  // ---------- gói dữ liệu profile (đã mã hoá) ----------
+  app.put('/hub/v1/profiles/:id/bundle', checkId, (req, res) => {
+    const id = req.params.id;
+    const deviceId = req.get('x-device-id');
+    const baseVersion = Number(req.get('x-base-version'));
+    const wantSha = String(req.get('x-sha256') || '').toLowerCase();
+    const l = st.s.locks[id];
+    if (!l || l.deviceId !== deviceId) { req.resume(); return fail(res, 409, 'Phải giữ khoá profile mới được tải lên'); }
+    const cur = st.s.bundles[id];
+    const curVersion = cur ? cur.version : 0;
+    if (baseVersion !== curVersion) { req.resume(); return fail(res, 409, 'Hub đã có phiên bản mới hơn', { version: curVersion }); }
+    const len = Number(req.get('content-length') || 0);
+    if (len > MAX_BUNDLE_BYTES) { req.resume(); return fail(res, 413, 'Gói dữ liệu quá lớn'); }
+
+    const tmp = path.join(st.dir, 'tmp', `${id}-${crypto.randomBytes(4).toString('hex')}`);
+    const out = fs.createWriteStream(tmp);
+    const hash = crypto.createHash('sha256');
+    let size = 0;
+    let aborted = false;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BUNDLE_BYTES && !aborted) { aborted = true; req.destroy(); out.destroy(); fs.rmSync(tmp, { force: true }); }
+      hash.update(c);
+    });
+    req.on('aborted', () => { aborted = true; out.destroy(); fs.rmSync(tmp, { force: true }); });
+    req.pipe(out);
+    out.on('finish', () => {
+      if (aborted) return;
+      const sha = hash.digest('hex');
+      if (wantSha && sha !== wantSha) { fs.rmSync(tmp, { force: true }); return fail(res, 400, 'Sai checksum, gói bị hỏng khi truyền'); }
+      // kiểm tra lại sau khi nhận xong (phòng 2 lần tải lên song song)
+      const now = st.s.bundles[id];
+      if ((now ? now.version : 0) !== baseVersion) { fs.rmSync(tmp, { force: true }); return fail(res, 409, 'Hub đã có phiên bản mới hơn'); }
+      const version = baseVersion + 1;
+      const dir = st.bundleDir(id);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.renameSync(tmp, path.join(dir, `${version}.bin`));
+      for (const f of fs.readdirSync(dir)) {
+        const v = parseInt(f, 10);
+        if (Number.isInteger(v) && v <= version - KEEP_VERSIONS) fs.rmSync(path.join(dir, f), { force: true });
+      }
+      st.s.bundles[id] = { version, sha256: sha, size, uploadedAt: new Date().toISOString(), deviceName: l.deviceName };
+      st.save();
+      res.json({ version, sha256: sha, size });
+    });
+    out.on('error', (e) => { if (!res.headersSent) fail(res, 500, e.message); });
+  });
+
+  app.get('/hub/v1/profiles/:id/bundle', checkId, (req, res) => {
+    const b = st.s.bundles[req.params.id];
+    if (!b) return fail(res, 404, 'Hub chưa có dữ liệu của profile này');
+    const file = path.join(st.bundleDir(req.params.id), `${b.version}.bin`);
+    res.setHeader('x-version', String(b.version));
+    res.setHeader('x-sha256', b.sha256);
+    res.setHeader('content-type', 'application/octet-stream');
+    res.setHeader('content-length', String(b.size));
+    fs.createReadStream(file).pipe(res);
+  });
+
+  app.use('/hub', (req, res) => fail(res, 404, 'Không có API này'));
+  return { app, state: st };
+}
+
+module.exports = { createHubApp, LOCK_TTL_MS };

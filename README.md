@@ -16,7 +16,7 @@ Dùng để quản lý các tài khoản mạng xã hội và shop **của chín
 npm install
 node src/cli.js --data ./data            # http://127.0.0.1:47800/#token=...
 xvfb-run -a node src/cli.js --data ./data # trên server Linux không có màn hình
-npm test                                  # kiểm thử toàn luồng (headless)
+npm test                                  # kiểm thử toàn luồng + đồng bộ 2 máy (headless)
 npm run dist:win                          # đóng gói zip Windows -> dist/
 ```
 
@@ -40,6 +40,32 @@ npm run dist:win                          # đóng gói zip Windows -> dist/
 - Antidetect **không** đảm bảo tài khoản không bị khoá. Vẫn phải tuân thủ chính sách của từng nền tảng.
 - Mỗi profile đang mở tốn khoảng 300–500 MB RAM.
 
+## Đồng bộ nhiều máy (sync hub)
+
+Hub là một service nhỏ chạy trên server (hiện tại là CT `192.168.1.8:8094`, systemd `lapb-hub`, dữ liệu ở `/var/lib/lapb-hub`, token trong file `/var/lib/lapb-hub/hub-token`).
+
+```bash
+node src/hub/cli.js --data /var/lib/lapb-hub --host 0.0.0.0 --port 8094
+```
+
+**Cài đặt trên các máy:**
+1. Máy đầu tiên: vào tab *Cài đặt & API* → *Đồng bộ nhiều máy*. Nhập địa chỉ hub và token, bấm **Lưu**, rồi **Tạo khoá mới**, rồi **Bật đồng bộ**.
+2. Máy tiếp theo: trên máy đầu tiên bấm **Hiện mã của máy này**, gửi mã đó (`lapb1.…`) qua kênh riêng tư. Máy mới dán mã vào ô *Dán mã kết nối* rồi bấm **Kết nối**.
+
+**Cách hoạt động:**
+- **Mã hoá đầu-cuối:** profile, proxy (kèm mật khẩu) và gói dữ liệu profile đều được mã hoá AES-256-GCM bằng *khoá đồng bộ* trên máy trước khi gửi đi. Hub chỉ biết id, phiên bản và máy nào đang giữ khoá. Ai có mã kết nối là đọc được dữ liệu, nên phải giữ kín mã này.
+- **Danh mục:** dùng last-write-wins theo thời điểm sửa; xoá được truyền bằng tombstone. Danh mục đồng bộ mỗi phút và ngay khi có thay đổi.
+- **Dữ liệu profile:**
+  - Khi đóng profile, app đóng gói thư mục `Default/` (bỏ cache, bỏ file cookie và mật khẩu bị khoá theo máy) rồi tải lên thành phiên bản mới. Hub giữ 2 phiên bản gần nhất.
+  - Khi mở profile ở máy có phiên bản cũ hơn, app tải bản mới về trước rồi mới mở.
+- **Cookie:** Chrome trên Windows khoá cookie theo máy, nên cookie được xuất qua CDP (chụp mỗi 30 giây và khi đóng) rồi nhập lại ở máy mới. localStorage và IndexedDB được chép dạng file.
+- **Khoá:** mỗi profile chỉ mở trên một máy. Máy giữ khoá gửi heartbeat mỗi 30 giây; không có heartbeat 2 phút thì khoá hết hạn. Nếu máy kia treo, có thể **mở cưỡng bức**.
+- **Mất kết nối hub:** có thể mở offline. Nếu trong lúc đó máy khác cũng dùng profile, app báo **xung đột** để chọn lấy bản trên hub hoặc giữ bản máy này.
+
+**Không đồng bộ được:**
+- Mật khẩu đã lưu trong Chrome (khoá theo máy) — nên dùng trình quản lý mật khẩu riêng.
+- Một số cài đặt extension có thể bị Chrome đặt lại khi sang máy khác (Secure Preferences gắn với máy).
+
 ## API tự động hoá
 
 Mọi request cần header `Authorization: Bearer <token>`. Token xem ở tab **Cài đặt & API**.
@@ -50,7 +76,9 @@ Mọi request cần header `Authorization: Bearer <token>`. Token xem ở tab **
 | POST | `/api/profiles` | `{name, group, tags, notes, proxyId, startUrl, fingerprint?}` |
 | POST | `/api/profiles/bulk` | `{prefix, count, group, proxyIds?}` (gán proxy xoay vòng) |
 | PUT / DELETE | `/api/profiles/:id` | |
-| POST | `/api/profiles/:id/start` | trả về `{wsEndpoint, cdpUrl, ip, timezone, locale…}` |
+| POST | `/api/profiles/:id/start` | trả về `{wsEndpoint, cdpUrl, ip, timezone, locale, sync…}`; `?force=1` mở cưỡng bức, `?offline=1` mở không đồng bộ |
+| POST | `/api/profiles/:id/sync/resolve` | `{use: "remote" \| "local"}` giải quyết xung đột |
+| GET / PUT | `/api/sync` | cấu hình đồng bộ; `POST /api/sync/now` đồng bộ ngay |
 | POST | `/api/profiles/:id/stop` | |
 | GET | `/api/running` | các profile đang mở |
 | GET / POST / PUT / DELETE | `/api/proxies[/:id]` | |
@@ -62,5 +90,5 @@ Xem ví dụ đầy đủ ở `examples/automation.js` (Playwright `connectOverC
 ## Lộ trình
 
 1. ✅ MVP: profile, proxy, fingerprint, API, bản Windows.
-2. Sync hub: đồng bộ profile giữa nhiều máy qua server, có khoá để mỗi profile chỉ mở trên một máy tại một thời điểm.
+2. ✅ Sync hub: đồng bộ giữa nhiều máy, mã hoá đầu-cuối, khoá profile, xử lý xung đột.
 3. Chế độ server: chạy trên VM Linux (Xvfb + noVNC) để điều khiển từ xa.

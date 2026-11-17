@@ -63,6 +63,9 @@ if (!app.requestSingleInstanceLock()) {
       // Đóng gọn các profile để Chrome kịp ghi cookie/phiên đăng nhập xuống đĩa.
       await core.launcher.stopAll().catch(() => {});
     }
+    // Chờ tải dữ liệu profile lên sync hub xong rồi mới thoát (mất mạng thì tối đa 10 phút).
+    await core.sync.drain().catch(() => {});
+    core.sync.stop();
     if (httpServer) httpServer.close();
     app.quit();
   });
