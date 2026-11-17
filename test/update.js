@@ -151,6 +151,10 @@ const step = async (name, fn) => {
     store.setSetting('pendingUpdate', { version: '0.4.2' });
     const okUp = new Updater({ store, dataDir, currentVersion: '0.4.2', pubKey: pubPem });
     assert.strictEqual(okUp.status().result.ok, true);
+    store.setSetting('pendingUpdate', { version: '0.4.3', from: '0.4.2' });
+    const okUp2 = new Updater({ store, dataDir, currentVersion: '0.4.3', pubKey: pubPem });
+    assert.ok(/từ bản 0\.4\.2 lên bản 0\.4\.3/.test(okUp2.status().result.message));
+    assert.deepStrictEqual([okUp2.status().lastUpdate.from, okUp2.status().lastUpdate.to], ['0.4.2', '0.4.3']);
   });
   await step('App chạy từ zip/Temp => không cho cập nhật, báo rõ lý do', async () => {
     const inst = async () => { throw new Error('không được gọi'); };

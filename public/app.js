@@ -630,6 +630,9 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
     else if (upd.available) text += `<span class="ok">Có bản mới ${esc(upd.latest)}.</span>`;
     else if (upd.latest) text += 'Đây là bản mới nhất.';
     if (upd.lastCheck && !busy) text += ` <span class="muted">(kiểm tra lúc ${fmtTime(upd.lastCheck)})</span>`;
+    if (upd.lastUpdate && upd.lastUpdate.to === upd.current) {
+      text += `<br><span class="muted">Lần cập nhật gần nhất: ${upd.lastUpdate.from ? `${esc(upd.lastUpdate.from)} → ` : ''}${esc(upd.lastUpdate.to)} lúc ${fmtTime(upd.lastUpdate.at)}.</span>`;
+    }
     if (!upd.supported && !upd.install) text += '<br><span class="muted">Bản đang chạy (chế độ server / mã nguồn) không tự cập nhật — dùng git pull trên máy chủ.</span>';
     $('#upd-status').innerHTML = text;
     // cảnh báo: thư mục app không tự cập nhật được (vd chạy thẳng trong file zip) / lần cập nhật trước thất bại

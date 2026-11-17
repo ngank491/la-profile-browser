@@ -55,7 +55,9 @@ class Updater {
     if (!p) return;
     this.store.setSetting('pendingUpdate', null);
     if (cmpVersion(this.current, p.version) >= 0) {
-      this.result = { ok: true, version: p.version, message: `Đã cập nhật lên bản ${this.current}.` };
+      const from = p.from && cmpVersion(p.from, this.current) < 0 ? p.from : null;
+      this.result = { ok: true, version: p.version, message: from ? `Đã cập nhật từ bản ${from} lên bản ${this.current}.` : `Đã cập nhật lên bản ${this.current}.` };
+      this.store.setSetting('lastUpdate', { from, to: this.current, at: new Date().toISOString() });
     } else {
       let tail = '';
       try {
@@ -86,7 +88,7 @@ class Updater {
     const install = this.installer && typeof this.installer.info === 'function' ? this.installer.info() : null;
     return {
       current: this.current, url: this.url(), supported: !!this.installer && (!install || install.ok),
-      install, result: this.result,
+      install, result: this.result, lastUpdate: this.store.getSetting('lastUpdate', null),
       available: !!(this.manifest && cmpVersion(this.manifest.version, this.current) > 0),
       ...this.state,
     };
