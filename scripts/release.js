@@ -22,7 +22,8 @@ const die = (m) => { console.error(`\n✗ ${m}`); process.exit(1); };
 
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const version = pkg.version;
-const zipName = `LA-Profile-Browser-${version}-win-x64.zip`;
+const zipName = `LA-Profile-Browser-${version}-win-x64.zip`;   // tải tay từ trang tải
+const tgzName = `LA-Profile-Browser-${version}-win-x64.tar.gz`; // gói cho nút cập nhật trong app
 
 // 1) kiểm tra trước
 if (!fs.existsSync(KEY)) die(`Không thấy khoá ký ${KEY}`);
@@ -40,6 +41,10 @@ if (!arg('skip-build')) {
 }
 const zipPath = path.join(ROOT, 'dist', zipName);
 if (!fs.existsSync(zipPath)) die(`Không thấy ${zipPath}`);
+const unpacked = path.join(ROOT, 'dist', 'win-unpacked');
+if (!fs.existsSync(path.join(unpacked, 'LA Profile Browser.exe'))) die(`Không thấy ${unpacked}`);
+const tgzPath = path.join(ROOT, 'dist', tgzName);
+require('tar').c({ gzip: { level: 9 }, cwd: unpacked, portable: true, sync: true, file: tgzPath }, fs.readdirSync(unpacked));
 
 // 3) manifest + chữ ký
 let notes = typeof arg('notes') === 'string' ? arg('notes') : '';
@@ -49,9 +54,9 @@ if (!notes) {
   const log = out('git', ['log', '--pretty=format:%s', ...(prevTag ? [`${prevTag}..HEAD`] : ['-n', '10'])]);
   notes = log.split('\n').filter(Boolean).map((l) => `• ${l}`).join('\n');
 }
-const sha512 = crypto.createHash('sha512').update(fs.readFileSync(zipPath)).digest('base64');
+const sha512 = crypto.createHash('sha512').update(fs.readFileSync(tgzPath)).digest('base64');
 const manifest = {
-  version, file: zipName, size: fs.statSync(zipPath).size, sha512,
+  version, file: tgzName, size: fs.statSync(tgzPath).size, sha512,
   date: new Date().toISOString(), notes,
 };
 const raw = `${JSON.stringify(manifest, null, 2)}\n`;
@@ -65,6 +70,7 @@ fs.writeFileSync(path.join(stage, 'release.json.sig'), `${sig}\n`);
 const sudo = process.getuid && process.getuid() !== 0 ? ['sudo'] : [];
 const sh = (args) => (sudo.length ? run('sudo', args) : run(args[0], args.slice(1)));
 sh(['install', '-m', '644', zipPath, path.join(PUBLISH_DIR, zipName)]);
+sh(['install', '-m', '644', tgzPath, path.join(PUBLISH_DIR, tgzName)]);
 sh(['install', '-m', '644', path.join(stage, 'release.json.sig'), path.join(PUBLISH_DIR, 'release.json.sig.new')]);
 sh(['install', '-m', '644', path.join(stage, 'release.json'), path.join(PUBLISH_DIR, 'release.json.new')]);
 sh(['mv', '-f', path.join(PUBLISH_DIR, 'release.json.sig.new'), path.join(PUBLISH_DIR, 'release.json.sig')]);
@@ -83,7 +89,7 @@ if (fs.existsSync(indexPath)) {
   fs.rmSync(tmpIndex, { force: true });
 }
 for (const f of fs.readdirSync(PUBLISH_DIR)) {
-  if (/^LA-Profile-Browser-.*-win-x64\.zip$/.test(f) && f !== zipName) sh(['rm', '-f', path.join(PUBLISH_DIR, f)]);
+  if (/^LA-Profile-Browser-.*-win-x64\.(zip|tar\.gz)$/.test(f) && f !== zipName && f !== tgzName) sh(['rm', '-f', path.join(PUBLISH_DIR, f)]);
 }
 
 // 5) tag git

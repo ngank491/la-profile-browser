@@ -227,6 +227,7 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
   app.put('/api/update/settings', wrap((req) => { updater.setUrl(req.body.url); return updater.status(); }));
   // Tải + kiểm tra chữ ký + cài: app sẽ đóng mọi profile, chờ đồng bộ xong rồi tự khởi động lại bản mới.
   app.post('/api/update/install', wrap(() => updater.install()));
+  app.post('/api/update/dismiss', wrap(() => { updater.dismissResult(); return updater.status(); }));
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'Không có API này' }));
 

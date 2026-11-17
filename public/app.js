@@ -630,8 +630,14 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
     else if (upd.available) text += `<span class="ok">Có bản mới ${esc(upd.latest)}.</span>`;
     else if (upd.latest) text += 'Đây là bản mới nhất.';
     if (upd.lastCheck && !busy) text += ` <span class="muted">(kiểm tra lúc ${fmtTime(upd.lastCheck)})</span>`;
-    if (!upd.supported) text += '<br><span class="muted">Bản đang chạy (chế độ server / mã nguồn) không tự cập nhật — dùng git pull trên máy chủ.</span>';
+    if (!upd.supported && !upd.install) text += '<br><span class="muted">Bản đang chạy (chế độ server / mã nguồn) không tự cập nhật — dùng git pull trên máy chủ.</span>';
     $('#upd-status').innerHTML = text;
+    // cảnh báo: thư mục app không tự cập nhật được (vd chạy thẳng trong file zip) / lần cập nhật trước thất bại
+    const warn = [];
+    if (upd.install && !upd.install.ok) warn.push(`<b>Không tự cập nhật được:</b> ${esc(upd.install.reason)}<br><span class="muted">Thư mục app: ${esc(upd.install.installDir)}</span>`);
+    if (upd.result && !upd.result.ok) warn.push(`<b>${esc(upd.result.message)}</b>${upd.result.log ? `<code>${esc(upd.result.log)}</code>` : ''}`);
+    $('#upd-warn').innerHTML = warn.join('<hr>');
+    $('#upd-warn').hidden = warn.length === 0;
     $('#upd-notes').hidden = !(upd.available && upd.notes);
     $('#upd-notes').textContent = upd.notes ? `Có gì mới trong ${upd.latest}:\n${upd.notes}` : '';
     $('#upd-progress').hidden = upd.status !== 'downloading';
@@ -641,11 +647,23 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
     $('#btn-upd-check').disabled = busy;
     if (document.activeElement !== $('#upd-url')) $('#upd-url').value = upd.url;
   }
+  let updAnnounced = false;
   async function loadUpdate() {
-    try { upd = await api('GET', '/update'); renderUpdate(); } catch { /* bỏ qua */ }
+    try { upd = await api('GET', '/update'); renderUpdate(); } catch { return; }
+    if (updAnnounced) return;
+    updAnnounced = true;
+    // báo một lần lúc mở app: kết quả lần cập nhật trước, hoặc app đang chạy từ chỗ không cập nhật được
+    if (upd.result && upd.result.ok) {
+      toast(upd.result.message, 'ok');
+      api('POST', '/update/dismiss').catch(() => {});
+    } else if (upd.result && !upd.result.ok) {
+      toast(`${upd.result.message} Xem chi tiết ở Cài đặt & API → Cập nhật phần mềm.`, 'err');
+    } else if (upd.install && upd.install.temp) {
+      toast(upd.install.reason, 'err');
+    }
   }
   $('#btn-upd-check').addEventListener('click', async () => {
-    try { upd = await api('POST', '/update/check'); renderUpdate(); toast(upd.available ? `Có bản mới ${upd.latest}` : 'Đang dùng bản mới nhất', 'ok'); }
+    try { await api('POST', '/update/dismiss'); upd = await api('POST', '/update/check'); renderUpdate(); toast(upd.available ? `Có bản mới ${upd.latest}` : 'Đang dùng bản mới nhất', 'ok'); }
     catch (e) { toast(e.message, 'err'); loadUpdate(); }
   });
   $('#btn-upd-url').addEventListener('click', async () => {

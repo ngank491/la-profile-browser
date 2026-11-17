@@ -132,3 +132,6 @@ label.block { display: block; margin-top: 10px; color: var(--muted); font-size: 
 .progress { height: 8px; background: var(--chip); border-radius: 999px; overflow: hidden; margin: 10px 0; }
 .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
 #upd-url { flex: 1; }
+
+.upd-warn { white-space: pre-line; border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--line)); background: color-mix(in srgb, var(--danger) 8%, var(--panel)); border-radius: 8px; padding: 8px 12px; margin: 8px 0; font-size: 13px; }
+.upd-warn code { white-space: pre-wrap; display: block; margin-top: 6px; font-size: 12px; }

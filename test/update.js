@@ -8,7 +8,8 @@ const crypto = require('crypto');
 const assert = require('assert');
 const { Store } = require('../src/core/store');
 const { Updater, cmpVersion } = require('../src/core/updater');
-const { buildScript } = require('../electron/win-install');
+const { spawn } = require('child_process');
+const { applyUpdate } = require('../electron/apply-update');
 
 const results = [];
 const step = async (name, fn) => {
@@ -103,12 +104,62 @@ const step = async (name, fn) => {
     store.setSetting('updateUrl', 'http://127.0.0.1:9');
     await assert.rejects(up3.check(), /Không kết nối được máy chủ cập nhật/);
   });
-  await step('Script PowerShell: đường dẫn có dấu nháy đơn/khoảng trắng được trích đúng', async () => {
-    const ps = buildScript({ pid: 1234, zip: "C:\\Users\\O'Neil\\AppData\\Local\\LA Profile Browser\\update\\a.zip", installDir: "D:\\Apps\\LA Profile Browser", workDir: 'C:\\w', log: 'C:\\w\\update.log', version: '0.4.0' });
-    assert.ok(ps.includes("'C:\\Users\\O''Neil\\AppData\\Local\\LA Profile Browser\\update\\a.zip'"));
-    assert.ok(ps.includes("Start-Process -FilePath 'D:\\Apps\\LA Profile Browser\\LA Profile Browser.exe'"));
-    assert.ok(ps.includes('Wait-Process -Id 1234'));
-    assert.ok(!/\/MIR|\/PURGE/i.test(ps), 'không được xoá file thừa trong thư mục cài');
+  const mkApp = (dir, ver, extra = {}) => {
+    fs.mkdirSync(path.join(dir, 'resources'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'LA Profile Browser.exe'), `exe ${ver}`);
+    fs.writeFileSync(path.join(dir, 'resources', 'app.asar'), `asar ${ver}`);
+    for (const [k, v] of Object.entries(extra)) { fs.mkdirSync(path.dirname(path.join(dir, k)), { recursive: true }); fs.writeFileSync(path.join(dir, k), v); }
+  };
+  await step('Áp dụng: chờ bản cũ thoát rồi mới chép đè, giữ file khác trong thư mục app', async () => {
+    const target = path.join(root, 'app'); const source = path.join(root, 'staging');
+    mkApp(target, '0.4.0', { 'ghi-chu-cua-toi.txt': 'đừng xoá' });
+    mkApp(source, '0.4.2', { 'locales/vi.pak': 'moi' });
+    const old = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 1500)']);
+    const t0 = Date.now();
+    await applyUpdate({ source, target, waitPid: old.pid, log: path.join(root, 'apply.log') });
+    assert.ok(Date.now() - t0 >= 1200, 'phải chờ tiến trình cũ thoát');
+    assert.strictEqual(fs.readFileSync(path.join(target, 'resources', 'app.asar'), 'utf8'), 'asar 0.4.2');
+    assert.strictEqual(fs.readFileSync(path.join(target, 'locales', 'vi.pak'), 'utf8'), 'moi');
+    assert.strictEqual(fs.readFileSync(path.join(target, 'ghi-chu-cua-toi.txt'), 'utf8'), 'đừng xoá');
+  });
+  await step('Áp dụng: file còn bị giữ thì thử lại đến khi được', async () => {
+    const target = path.join(root, 'app2'); const source = path.join(root, 'staging2');
+    mkApp(target, '0.4.0'); mkApp(source, '0.4.2');
+    const locked = path.join(target, 'resources', 'app.asar');
+    fs.chmodSync(locked, 0o444); // giả lập file đang bị khoá (không mở để ghi được)
+    setTimeout(() => fs.chmodSync(locked, 0o644), 1200);
+    const log = path.join(root, 'apply2.log');
+    await applyUpdate({ source, target, waitPid: 0, log, retryDelayMs: 300 });
+    assert.strictEqual(fs.readFileSync(path.join(target, 'resources', 'app.asar'), 'utf8'), 'asar 0.4.2');
+    assert.ok(/chưa chép được/.test(fs.readFileSync(log, 'utf8')), 'phải ghi log lần thử thất bại');
+  });
+  await step('Áp dụng: từ chối ghi vào thư mục không phải thư mục app', async () => {
+    const target = path.join(root, 'khong-phai-app'); fs.mkdirSync(target);
+    fs.writeFileSync(path.join(target, 'tai-lieu.docx'), 'x');
+    await assert.rejects(applyUpdate({ source: path.join(root, 'staging'), target, waitPid: 0, log: path.join(root, 'a3.log') }), /không phải thư mục app/);
+    assert.deepStrictEqual(fs.readdirSync(target), ['tai-lieu.docx']);
+  });
+  await step('Mở lại sau cập nhật: nhận ra thành công / chưa thành công (kèm log)', async () => {
+    store.setSetting('updateUrl', `http://127.0.0.1:${srv.address().port}`);
+    fs.mkdirSync(path.join(dataDir, 'update'), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'update', 'update.log'), 'dòng 1\nLỖI: Access is denied\n');
+    store.setSetting('pendingUpdate', { version: '0.4.2' });
+    const failed = new Updater({ store, dataDir, currentVersion: '0.4.0', pubKey: pubPem });
+    assert.strictEqual(failed.status().result.ok, false);
+    assert.ok(/Access is denied/.test(failed.status().result.log));
+    assert.strictEqual(store.getSetting('pendingUpdate'), null);
+    store.setSetting('pendingUpdate', { version: '0.4.2' });
+    const okUp = new Updater({ store, dataDir, currentVersion: '0.4.2', pubKey: pubPem });
+    assert.strictEqual(okUp.status().result.ok, true);
+  });
+  await step('App chạy từ zip/Temp => không cho cập nhật, báo rõ lý do', async () => {
+    const inst = async () => { throw new Error('không được gọi'); };
+    inst.info = () => ({ ok: false, temp: true, reason: 'Ứng dụng đang chạy thẳng từ trong file zip', installDir: 'C:\\Temp\\x' });
+    const up4 = new Updater({ store, dataDir, currentVersion: '0.3.0', pubKey: pubPem, installer: inst });
+    const st = await up4.check();
+    assert.strictEqual(st.supported, false);
+    await assert.rejects(up4.install(), /trong file zip/);
+    assert.strictEqual(store.getSetting('pendingUpdate'), null);
   });
 
   srv.close();

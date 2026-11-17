@@ -48,7 +48,12 @@ Từ bản 0.4.0, app tự kiểm tra máy chủ cập nhật lúc khởi độn
 1. tải bản zip mới;
 2. kiểm tra chữ ký và checksum;
 3. đóng các profile và chờ đồng bộ xong;
-4. chép đè bản mới vào thư mục app rồi tự mở lại (dữ liệu profile ở `%LOCALAPPDATA%` không bị đụng tới).
+4. giải nén gói `.tar.gz` mới vào `%LOCALAPPDATA%\LA Profile Browser\update\staging`;
+5. khởi động exe của bản mới ở chế độ `--lapb-apply-update`: bản mới chờ app cũ thoát, chép chính nó đè vào thư mục app rồi mở lại app.
+
+Dữ liệu profile ở `%LOCALAPPDATA%` không bị đụng tới. Lần mở sau, app báo cập nhật thành công hay chưa; nếu chưa, app hiện các dòng cuối của log.
+
+Không dùng script PowerShell: bản 0.4.0 dùng PowerShell và bị chặn âm thầm trên máy có chính sách công ty hoặc Defender. Nếu app đang chạy thẳng trong file zip (Windows giải nén ra thư mục Temp), app sẽ báo và không cập nhật.
 
 - **Máy chủ cập nhật** mặc định là `http://192.168.1.8:8096/` (trang tải trong LAN), đổi được trong *Cài đặt & API*.
 - **An toàn:** `release.json` được ký bằng khoá Ed25519. Khoá bí mật chỉ nằm trên CT, ở `/home/claude/.config/lapb-release/update-signing-key.pem` — cần sao lưu khoá này; mất khoá thì mọi máy phải cài lại thủ công một lần. App chỉ cài file zip có SHA-512 khớp với `release.json` đã ký, nên bản giả mạo bị từ chối kể cả khi trang tải chạy HTTP.
