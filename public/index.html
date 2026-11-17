@@ -9,13 +9,13 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">LA Profile Browser</div>
+    <div class="brand">LA Profile Browser <span class="ver" id="app-version"></span></div>
     <nav class="tabs" role="tablist">
       <button class="tab active" data-tab="profiles" role="tab">Profile</button>
       <button class="tab" data-tab="proxies" role="tab">Proxy</button>
       <button class="tab" data-tab="settings" role="tab">Cài đặt &amp; API</button>
     </nav>
-    <div class="topstats"><span class="syncpill" id="sync-pill" hidden></span><span id="stat-running">0</span> đang mở / <span id="stat-total">0</span> profile
+    <div class="topstats"><button class="btn small update-pill" id="update-pill" hidden></button><span class="syncpill" id="sync-pill" hidden></span><span id="stat-running">0</span> đang mở / <span id="stat-total">0</span> profile
       <button class="btn small ghost" id="btn-stop-all" title="Đóng mọi profile đang mở">Đóng tất cả</button>
     </div>
   </header>
@@ -94,6 +94,21 @@
             <div class="row"><input id="set-token" type="password" readonly><button class="btn small" id="btn-show-token">Hiện</button><button class="btn small" id="btn-copy-token">Chép</button></div>
           </label>
           <pre class="code" id="api-example"></pre>
+        </div>
+        <div class="card" id="update-card">
+          <h3>Cập nhật phần mềm</h3>
+          <p id="upd-status" class="muted">—</p>
+          <div id="upd-notes" class="upd-notes" hidden></div>
+          <div class="progress" id="upd-progress" hidden><div id="upd-bar"></div></div>
+          <div class="row wrap">
+            <button class="btn" id="btn-upd-check">Kiểm tra cập nhật</button>
+            <button class="btn primary" id="btn-upd-install" hidden>Cập nhật ngay</button>
+          </div>
+          <details class="sub-details">
+            <summary>Máy chủ cập nhật</summary>
+            <p class="muted">Mặc định là trang tải trong mạng LAN. Bản cập nhật được kiểm tra chữ ký số trước khi cài, nên bản giả mạo sẽ bị từ chối.</p>
+            <div class="row"><input id="upd-url" placeholder="http://192.168.1.8:8096/"><button class="btn small" id="btn-upd-url">Lưu</button></div>
+          </details>
         </div>
         <div class="card wide" id="sync-card">
           <h3>Đồng bộ nhiều máy</h3>

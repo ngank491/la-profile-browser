@@ -16,7 +16,7 @@ Dùng để quản lý các tài khoản mạng xã hội và shop **của chín
 npm install
 node src/cli.js --data ./data            # http://127.0.0.1:47800/#token=...
 xvfb-run -a node src/cli.js --data ./data # trên server Linux không có màn hình
-npm test                                  # 47 bước: toàn luồng + đồng bộ 2 máy + phép thử fingerprint (headless)
+npm test                                  # 58 bước: toàn luồng, đồng bộ 2 máy, fingerprint, cập nhật (headless)
 npm run dist:win                          # đóng gói zip Windows -> dist/
 ```
 
@@ -41,6 +41,25 @@ npm run dist:win                          # đóng gói zip Windows -> dist/
 - Fingerprint được sửa bằng JavaScript chèn vào trang, nên kỹ thuật kiểm tra sâu vẫn có thể phát hiện sửa đổi. Web Worker và CSS media query vẫn thấy giá trị thật. Muốn kín hơn phải dùng bản Chromium vá ở mức C++.
 - Antidetect **không** đảm bảo tài khoản không bị khoá. Vẫn phải tuân thủ chính sách của từng nền tảng.
 - Mỗi profile đang mở tốn khoảng 300–500 MB RAM.
+
+## Cập nhật phần mềm
+
+Từ bản 0.4.0, app tự kiểm tra máy chủ cập nhật lúc khởi động và mỗi 6 giờ. Khi có bản mới, thanh trên cùng hiện nút **⬆ Có bản x.y.z**. Bấm **Cập nhật ngay** thì app sẽ:
+1. tải bản zip mới;
+2. kiểm tra chữ ký và checksum;
+3. đóng các profile và chờ đồng bộ xong;
+4. chép đè bản mới vào thư mục app rồi tự mở lại (dữ liệu profile ở `%LOCALAPPDATA%` không bị đụng tới).
+
+- **Máy chủ cập nhật** mặc định là `http://192.168.1.8:8096/` (trang tải trong LAN), đổi được trong *Cài đặt & API*.
+- **An toàn:** `release.json` được ký bằng khoá Ed25519. Khoá bí mật chỉ nằm trên CT, ở `/home/claude/.config/lapb-release/update-signing-key.pem` — cần sao lưu khoá này; mất khoá thì mọi máy phải cài lại thủ công một lần. App chỉ cài file zip có SHA-512 khớp với `release.json` đã ký, nên bản giả mạo bị từ chối kể cả khi trang tải chạy HTTP.
+- **Thư mục app** phải ghi được: để ở thư mục riêng (ví dụ `D:\LA Profile Browser`), không để trong `Program Files`. Log cập nhật nằm ở `%LOCALAPPDATA%\LA Profile Browser\update\update.log`.
+
+**Phát hành bản mới** (trên CT):
+```bash
+# 1. tăng "version" trong package.json, commit
+# 2. build + ký + đưa lên trang tải + gắn tag git
+npm run release -- --notes "Mô tả thay đổi"
+```
 
 ## Đồng bộ nhiều máy (sync hub)
 
@@ -97,4 +116,5 @@ Xem ví dụ đầy đủ ở `examples/automation.js` (Playwright `connectOverC
 
 1. ✅ MVP: profile, proxy, fingerprint, API, bản Windows.
 2. ✅ Sync hub: đồng bộ giữa nhiều máy, mã hoá đầu-cuối, khoá profile, xử lý xung đột.
-3. Chế độ server: chạy trên VM Linux (Xvfb + noVNC) để điều khiển từ xa.
+3. ✅ Nút cập nhật phần mềm (0.4.0).
+4. Chế độ server: chạy trên VM Linux (Xvfb + noVNC) để điều khiển từ xa.

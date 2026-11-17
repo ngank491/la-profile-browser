@@ -8,10 +8,13 @@ const { Launcher, findBrowser } = require('./core/launcher');
 const fingerprint = require('./core/fingerprint');
 const { checkProxy, parseProxyLines } = require('./core/net');
 const { SyncClient } = require('./core/sync');
+const { Updater } = require('./core/updater');
+const PKG_VERSION = require('../package.json').version;
 
 const DEFAULT_PORT = 47800;
 
-async function createApp({ dataDir, headless = false }) {
+// installer: do vỏ Electron cung cấp (Windows) để cài bản cập nhật; chế độ server không có => chỉ báo phiên bản.
+async function createApp({ dataDir, headless = false, version = PKG_VERSION, installer = null }) {
   const store = await Store.open(dataDir);
   let token = store.getSetting('apiToken');
   if (!token) {
@@ -23,6 +26,8 @@ async function createApp({ dataDir, headless = false }) {
   sync.launcher = launcher;
   launcher.sync = sync;
   sync.start();
+  const updater = new Updater({ store, dataDir, currentVersion: version, installer });
+  updater.start();
 
   const app = express();
   app.disable('x-powered-by');
@@ -216,9 +221,16 @@ async function createApp({ dataDir, headless = false }) {
     return { ...r, ...sync.publicConfig() };
   }));
 
+  // ---------- cập nhật phần mềm ----------
+  app.get('/api/update', wrap(() => updater.status()));
+  app.post('/api/update/check', wrap(() => updater.check()));
+  app.put('/api/update/settings', wrap((req) => { updater.setUrl(req.body.url); return updater.status(); }));
+  // Tải + kiểm tra chữ ký + cài: app sẽ đóng mọi profile, chờ đồng bộ xong rồi tự khởi động lại bản mới.
+  app.post('/api/update/install', wrap(() => updater.install()));
+
   app.use('/api', (req, res) => res.status(404).json({ error: 'Không có API này' }));
 
-  return { app, store, launcher, sync, token };
+  return { app, store, launcher, sync, updater, token };
 }
 
 // Khởi động HTTP server; nếu cổng mặc định bận thì lấy cổng ngẫu nhiên.

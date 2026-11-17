@@ -1,0 +1,119 @@
+'use strict';
+// Kiểm thử cập nhật phần mềm: chữ ký, so phiên bản, tải + kiểm tra sha512, chống file giả.  node test/update.js
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const crypto = require('crypto');
+const assert = require('assert');
+const { Store } = require('../src/core/store');
+const { Updater, cmpVersion } = require('../src/core/updater');
+const { buildScript } = require('../electron/win-install');
+
+const results = [];
+const step = async (name, fn) => {
+  try { await fn(); results.push(true); console.log('OK   ', name); }
+  catch (e) { results.push(false); console.log('FAIL ', name, '\n     ', e.message); }
+};
+
+(async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lapb-upd-'));
+  const pub = path.join(root, 'pub');
+  fs.mkdirSync(pub);
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
+  const pubPem = publicKey.export({ type: 'spki', format: 'pem' });
+  const other = crypto.generateKeyPairSync('ed25519').privateKey;
+
+  const publish = ({ version, body = Buffer.from(`zip ${version}`), key = privateKey, file = `LA-Profile-Browser-${version}-win-x64.zip`, sha = null }) => {
+    fs.writeFileSync(path.join(pub, file.replace(/[\\/]/g, '_')), body);
+    const raw = JSON.stringify({ version, file, size: body.length, sha512: sha || crypto.createHash('sha512').update(body).digest('base64'), notes: `ghi chú ${version}` });
+    fs.writeFileSync(path.join(pub, 'release.json'), raw);
+    fs.writeFileSync(path.join(pub, 'release.json.sig'), crypto.sign(null, Buffer.from(raw), key).toString('base64'));
+  };
+  const srv = http.createServer((req, res) => {
+    const f = path.join(pub, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/+/, ''));
+    if (!f.startsWith(pub) || !fs.existsSync(f)) { res.statusCode = 404; return res.end('nf'); }
+    res.end(fs.readFileSync(f));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+
+  const dataDir = path.join(root, 'data');
+  const store = await Store.open(dataDir);
+  store.setSetting('updateUrl', `http://127.0.0.1:${srv.address().port}`);
+  let installed = null;
+  const up = new Updater({ store, dataDir, currentVersion: '0.3.0', pubKey: pubPem, installer: async (file, m) => { installed = { file, m }; } });
+
+  await step('So phiên bản', async () => {
+    assert.strictEqual(cmpVersion('0.10.0', '0.9.9'), 1);
+    assert.strictEqual(cmpVersion('1.0', '1.0.0'), 0);
+    assert.strictEqual(cmpVersion('0.3.0', '0.3.1'), -1);
+  });
+  await step('Máy chủ cùng phiên bản => không có bản mới', async () => {
+    publish({ version: '0.3.0' });
+    const s = await up.check();
+    assert.strictEqual(s.available, false);
+    await assert.rejects(up.install(), /mới nhất/);
+  });
+  await step('Có bản mới có chữ ký đúng => báo có bản mới + ghi chú', async () => {
+    publish({ version: '0.4.0' });
+    const s = await up.check();
+    assert.strictEqual(s.available, true);
+    assert.strictEqual(s.latest, '0.4.0');
+    assert.strictEqual(s.notes, 'ghi chú 0.4.0');
+  });
+  await step('Chữ ký bằng khoá khác => từ chối', async () => {
+    publish({ version: '9.9.9', key: other });
+    await assert.rejects(up.check(), /Chữ ký/);
+    assert.strictEqual(up.status().status, 'error');
+  });
+  await step('Sửa release.json sau khi ký => từ chối', async () => {
+    publish({ version: '0.4.0' });
+    const raw = fs.readFileSync(path.join(pub, 'release.json'), 'utf8').replace('0.4.0', '5.0.0');
+    fs.writeFileSync(path.join(pub, 'release.json'), raw);
+    await assert.rejects(up.check(), /Chữ ký/);
+  });
+  await step('Zip bị tráo (sha512 không khớp) => không cài', async () => {
+    publish({ version: '0.4.0' });
+    fs.writeFileSync(path.join(pub, 'LA-Profile-Browser-0.4.0-win-x64.zip'), Buffer.from('zip 0.4.X')); // cùng kích thước, khác nội dung
+    installed = null;
+    await assert.rejects(up.install(), /hỏng|không khớp/);
+    assert.strictEqual(installed, null);
+    assert.ok(!fs.readdirSync(path.join(dataDir, 'update')).some((f) => f.endsWith('.zip')), 'không được giữ file hỏng');
+  });
+  await step('Tên file có đường dẫn (../) => từ chối', async () => {
+    publish({ version: '0.4.1', file: '../evil.zip' });
+    await assert.rejects(up.check(), /không hợp lệ/);
+  });
+  await step('Bản mới hợp lệ => tải, kiểm tra, gọi trình cài với đúng file', async () => {
+    const body = crypto.randomBytes(300000);
+    publish({ version: '0.4.0', body });
+    installed = null;
+    const s = await up.install();
+    assert.strictEqual(s.status, 'installing');
+    assert.ok(installed && fs.readFileSync(installed.file).equals(body));
+    assert.strictEqual(installed.m.version, '0.4.0');
+  });
+  await step('Không có trình cài (chế độ server) => báo không hỗ trợ', async () => {
+    const up2 = new Updater({ store, dataDir, currentVersion: '0.3.0', pubKey: pubPem });
+    assert.strictEqual((await up2.check()).supported, false);
+    await assert.rejects(up2.install(), /không tự cập nhật/);
+  });
+  await step('Máy chủ không truy cập được => lỗi rõ ràng, không treo', async () => {
+    const up3 = new Updater({ store, dataDir, currentVersion: '0.3.0', pubKey: pubPem });
+    store.setSetting('updateUrl', 'http://127.0.0.1:9');
+    await assert.rejects(up3.check(), /Không kết nối được máy chủ cập nhật/);
+  });
+  await step('Script PowerShell: đường dẫn có dấu nháy đơn/khoảng trắng được trích đúng', async () => {
+    const ps = buildScript({ pid: 1234, zip: "C:\\Users\\O'Neil\\AppData\\Local\\LA Profile Browser\\update\\a.zip", installDir: "D:\\Apps\\LA Profile Browser", workDir: 'C:\\w', log: 'C:\\w\\update.log', version: '0.4.0' });
+    assert.ok(ps.includes("'C:\\Users\\O''Neil\\AppData\\Local\\LA Profile Browser\\update\\a.zip'"));
+    assert.ok(ps.includes("Start-Process -FilePath 'D:\\Apps\\LA Profile Browser\\LA Profile Browser.exe'"));
+    assert.ok(ps.includes('Wait-Process -Id 1234'));
+    assert.ok(!/\/MIR|\/PURGE/i.test(ps), 'không được xoá file thừa trong thư mục cài');
+  });
+
+  srv.close();
+  fs.rmSync(root, { recursive: true, force: true });
+  const ok = results.filter(Boolean).length;
+  console.log(`\n${ok}/${results.length} bước đạt`);
+  process.exit(ok === results.length ? 0 : 1);
+})().catch((e) => { console.error(e); process.exit(1); });

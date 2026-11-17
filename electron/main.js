@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { app, BrowserWindow, shell, dialog, Menu } = require('electron');
 const { createApp, listen, DEFAULT_PORT } = require('../src/server');
+const { makeWindowsInstaller } = require('./win-install');
 
 // Dữ liệu profile (hàng chục GB) để ở %LOCALAPPDATA% như Chrome, KHÔNG để ở Roaming
 // (Roaming bị đồng bộ theo tài khoản domain / OneDrive => đăng nhập Windows rất chậm).
@@ -58,7 +59,11 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
     try {
-      core = await createApp({ dataDir: app.getPath('userData') });
+      const dataDir = app.getPath('userData');
+      const installer = process.platform === 'win32' && app.isPackaged
+        ? makeWindowsInstaller({ app, quit: () => app.quit(), workDir: path.join(dataDir, 'update') })
+        : null;
+      core = await createApp({ dataDir, version: app.getVersion(), installer });
       httpServer = await listen(core.app, { host: '127.0.0.1', port: DEFAULT_PORT });
     } catch (e) {
       dialog.showErrorBox('Không khởi động được', String((e && e.stack) || e));
@@ -106,6 +111,7 @@ if (!app.requestSingleInstanceLock()) {
       await core.sync.drain().catch(() => {});
     }
     core.sync.stop();
+    core.updater.stop();
     if (httpServer) httpServer.close();
     if (busyWin) busyWin.destroy();
     app.exit(0);

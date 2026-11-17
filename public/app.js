@@ -71,7 +71,7 @@
     $$('.tab').forEach((x) => x.classList.toggle('active', x === t));
     $$('.panel').forEach((p) => { p.hidden = p.id !== 'tab-' + t.dataset.tab; });
     if (t.dataset.tab === 'proxies') loadProxies();
-    if (t.dataset.tab === 'settings') { loadSettings(); loadSync(); }
+    if (t.dataset.tab === 'settings') { loadSettings(); loadSync(); loadUpdate(); }
   }));
 
   // ---------------- data ----------------
@@ -611,6 +611,67 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
     try { await navigator.clipboard.writeText($('#set-token').value); toast('Đã chép token', 'ok'); } catch { $('#set-token').select(); }
   });
 
+  // ---------------- cập nhật phần mềm ----------------
+  let upd = null;
+  let updPoll = null;
+  function renderUpdate() {
+    if (!upd) return;
+    $('#app-version').textContent = 'v' + upd.current;
+    const pill = $('#update-pill');
+    pill.hidden = !upd.available;
+    pill.textContent = `⬆ Có bản ${upd.latest}`;
+    const busy = upd.status === 'downloading' || upd.status === 'installing' || upd.status === 'checking';
+    let text = `Đang dùng bản <b>${esc(upd.current)}</b>. `;
+    if (upd.status === 'checking') text += 'Đang kiểm tra…';
+    else if (upd.status === 'downloading') text += `Đang tải bản ${esc(upd.latest)}… ${upd.progress}%`;
+    else if (upd.status === 'installing') text += 'Đang cài đặt — ứng dụng sẽ đóng các profile, đồng bộ xong rồi tự mở lại bản mới.';
+    else if (upd.status === 'error') text += `<span class="bad">${esc(upd.error)}</span>`;
+    else if (upd.available) text += `<span class="ok">Có bản mới ${esc(upd.latest)}.</span>`;
+    else if (upd.latest) text += 'Đây là bản mới nhất.';
+    if (upd.lastCheck && !busy) text += ` <span class="muted">(kiểm tra lúc ${fmtTime(upd.lastCheck)})</span>`;
+    if (!upd.supported) text += '<br><span class="muted">Bản đang chạy (chế độ server / mã nguồn) không tự cập nhật — dùng git pull trên máy chủ.</span>';
+    $('#upd-status').innerHTML = text;
+    $('#upd-notes').hidden = !(upd.available && upd.notes);
+    $('#upd-notes').textContent = upd.notes ? `Có gì mới trong ${upd.latest}:\n${upd.notes}` : '';
+    $('#upd-progress').hidden = upd.status !== 'downloading';
+    $('#upd-bar').style.width = `${upd.progress || 0}%`;
+    $('#btn-upd-install').hidden = !(upd.available && upd.supported);
+    $('#btn-upd-install').disabled = busy;
+    $('#btn-upd-check').disabled = busy;
+    if (document.activeElement !== $('#upd-url')) $('#upd-url').value = upd.url;
+  }
+  async function loadUpdate() {
+    try { upd = await api('GET', '/update'); renderUpdate(); } catch { /* bỏ qua */ }
+  }
+  $('#btn-upd-check').addEventListener('click', async () => {
+    try { upd = await api('POST', '/update/check'); renderUpdate(); toast(upd.available ? `Có bản mới ${upd.latest}` : 'Đang dùng bản mới nhất', 'ok'); }
+    catch (e) { toast(e.message, 'err'); loadUpdate(); }
+  });
+  $('#btn-upd-url').addEventListener('click', async () => {
+    try { upd = await api('PUT', '/update/settings', { url: $('#upd-url').value }); renderUpdate(); toast('Đã lưu', 'ok'); } catch (e) { toast(e.message, 'err'); }
+  });
+  async function installUpdate() {
+    const running = state.profiles.filter((p) => p.running).length;
+    if (!confirm(`Cập nhật lên bản ${upd.latest}?\n\nỨng dụng sẽ ${running ? `đóng ${running} profile đang mở, ` : ''}đồng bộ dữ liệu (nếu có) rồi tự khởi động lại bản mới. Mất khoảng 1–2 phút.`)) return;
+    clearInterval(updPoll);
+    updPoll = setInterval(loadUpdate, 1000); // xem tiến độ tải
+    try {
+      upd = await api('POST', '/update/install');
+      renderUpdate();
+      toast('Đang cài bản mới — ứng dụng sẽ tự mở lại.', 'ok');
+    } catch (e) {
+      toast(e.message, 'err');
+    } finally {
+      setTimeout(() => clearInterval(updPoll), 3000);
+      loadUpdate();
+    }
+  }
+  $('#btn-upd-install').addEventListener('click', installUpdate);
+  $('#update-pill').addEventListener('click', () => {
+    $$('.tab').find((t) => t.dataset.tab === 'settings').click();
+    $('#update-card').scrollIntoView({ behavior: 'smooth' });
+  });
+
   // ---------------- đồng bộ ----------------
   let syncCfg = null;
   function renderSyncPill() {
@@ -686,8 +747,8 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
   });
 
   // ---------------- khởi động + cập nhật trạng thái ----------------
-  if (!token) askToken(); else { refreshAll(); loadSync(); }
-  setInterval(() => { if (!document.hidden && token) loadSync(); }, 10000);
+  if (!token) askToken(); else { refreshAll(); loadSync(); loadUpdate(); }
+  setInterval(() => { if (!document.hidden && token) { loadSync(); loadUpdate(); } }, 10000);
   setInterval(() => {
     if (document.hidden || !token || $('dialog[open]')) return;
     loadProfiles().catch(() => {});

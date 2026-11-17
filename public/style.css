@@ -125,3 +125,10 @@ label.block { display: block; margin-top: 10px; color: var(--muted); font-size: 
 .tag-lock { color: var(--warn); font-size: 12.5px; }
 .tag-conflict { color: var(--danger); font-size: 12.5px; font-weight: 600; }
 .dot.lock { background: var(--warn); }
+
+.ver { font-weight: 400; color: var(--muted); font-size: 12.5px; margin-left: 4px; }
+.update-pill { background: color-mix(in srgb, var(--ok) 12%, var(--panel)); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.upd-notes { white-space: pre-line; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; font-size: 13px; max-height: 180px; overflow: auto; }
+.progress { height: 8px; background: var(--chip); border-radius: 999px; overflow: hidden; margin: 10px 0; }
+.progress > div { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+#upd-url { flex: 1; }
