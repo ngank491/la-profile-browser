@@ -27,6 +27,7 @@ async function createApp({ dataDir, headless = false }) {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '2mb' }));
+  app.use((req, res, next) => { if (req.body == null || typeof req.body !== 'object') req.body = {}; next(); });
   app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html' }));
 
   // Mọi /api cần token (header Authorization: Bearer <token> hoặc X-Api-Token).
@@ -38,6 +39,30 @@ async function createApp({ dataDir, headless = false }) {
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(401).json({ error: 'Sai hoặc thiếu API token' });
     next();
   });
+  // id trong đường dẫn: chỉ chấp nhận đúng dạng id do app sinh (12 ký tự hex)
+  app.param('id', (req, res, next, id) => (/^[a-f0-9]{12}$/.test(id) ? next() : res.status(400).json({ error: 'id không hợp lệ' })));
+
+  const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  // Chỉ lấy các trường hợp lệ của profile từ body (đúng kiểu dữ liệu).
+  const profileInput = (b) => {
+    const out = {};
+    for (const k of ['name', 'group', 'notes', 'startUrl']) {
+      if (b[k] === undefined) continue;
+      if (typeof b[k] !== 'string') throw httpError(400, `Trường ${k} phải là chuỗi`);
+      out[k] = b[k];
+    }
+    if (b.tags !== undefined) {
+      if (typeof b.tags !== 'string' && !(Array.isArray(b.tags) && b.tags.every((t) => typeof t === 'string'))) throw httpError(400, 'tags phải là chuỗi hoặc mảng chuỗi');
+      out.tags = b.tags;
+    }
+    if (b.proxyId !== undefined) {
+      if (b.proxyId !== null && typeof b.proxyId !== 'string') throw httpError(400, 'proxyId không hợp lệ');
+      out.proxyId = b.proxyId || null;
+    }
+    if (out.startUrl && !/^https?:\/\/\S+$/i.test(out.startUrl.trim())) throw httpError(400, 'Trang mở đầu phải là địa chỉ http:// hoặc https://');
+    if (b.fingerprint !== undefined && !isObj(b.fingerprint)) throw httpError(400, 'fingerprint phải là object');
+    return out;
+  };
 
   const wrap = (fn) => (req, res) => Promise.resolve().then(() => fn(req, res)).then(
     (out) => { if (!res.headersSent) res.json(out === undefined ? { ok: true } : out); },
@@ -61,21 +86,27 @@ async function createApp({ dataDir, headless = false }) {
     return withStatus(p);
   }));
   app.post('/api/profiles', wrap((req) => {
+    const input = profileInput(req.body);
     const fp = fingerprint.merge(fingerprint.generate(), req.body.fingerprint || {});
-    return withStatus(store.createProfile(req.body, fp));
+    return withStatus(store.createProfile(input, fp));
   }));
   // Tạo nhiều profile một lần: { prefix, count, group, proxyIds?: [] (gán xoay vòng) }
   app.post('/api/profiles/bulk', wrap((req) => {
     const count = Number(req.body.count);
     if (!Number.isInteger(count) || count < 1 || count > 500) throw httpError(400, 'Số lượng phải từ 1 đến 500');
-    const prefix = String(req.body.prefix || 'Profile').trim();
+    const prefix = (typeof req.body.prefix === 'string' && req.body.prefix.trim()) || 'Profile';
     const proxyIds = Array.isArray(req.body.proxyIds) ? req.body.proxyIds.filter(Boolean) : [];
+    const input = profileInput({ group: req.body.group, tags: req.body.tags, startUrl: req.body.startUrl, fingerprint: req.body.fingerprint });
+    // kiểm tra hết trước khi tạo, để không tạo dở dang rồi mới báo lỗi
+    const bad = proxyIds.find((pid) => typeof pid !== 'string' || !store.getProxy(pid));
+    if (bad !== undefined) throw httpError(400, `Proxy không tồn tại: ${bad}`);
+    fingerprint.merge(fingerprint.generate(), req.body.fingerprint || {});
     const start = store.listProfiles().length + 1;
     const created = [];
     for (let i = 0; i < count; i++) {
       created.push(store.createProfile({
-        name: `${prefix} ${start + i}`, group: req.body.group, tags: req.body.tags,
-        proxyId: proxyIds.length ? proxyIds[i % proxyIds.length] : null, startUrl: req.body.startUrl,
+        ...input, name: `${prefix} ${start + i}`,
+        proxyId: proxyIds.length ? proxyIds[i % proxyIds.length] : null,
       }, fingerprint.merge(fingerprint.generate(), req.body.fingerprint || {})));
     }
     return { created: created.length };
@@ -83,9 +114,9 @@ async function createApp({ dataDir, headless = false }) {
   app.put('/api/profiles/:id', wrap((req) => {
     const cur = store.getProfile(req.params.id);
     if (!cur) throw httpError(404, 'Không tìm thấy profile');
-    const patch = { ...req.body };
+    const patch = profileInput(req.body);
     delete patch.id;
-    if (req.body.fingerprint) patch.fingerprint = fingerprint.merge(cur.fingerprint, req.body.fingerprint);
+    if (req.body.fingerprint !== undefined) patch.fingerprint = fingerprint.merge(cur.fingerprint, req.body.fingerprint);
     return withStatus(store.updateProfile(req.params.id, patch));
   }));
   app.post('/api/profiles/:id/regenerate-fingerprint', wrap((req) => {
@@ -163,7 +194,7 @@ async function createApp({ dataDir, headless = false }) {
   app.put('/api/sync', wrap((req) => { sync.configure(req.body || {}); return sync.publicConfig(); }));
   // Đổi khoá khi đã có => các máy khác phải nhập lại mã kết nối, nên bắt buộc xác nhận.
   app.post('/api/sync/generate-key', wrap((req) => {
-    if (sync.cfg.key && req.body?.replace !== true) throw httpError(400, 'Máy này đã có khoá đồng bộ');
+    if (sync.cfg.keyEnc && req.body.replace !== true) throw httpError(400, 'Máy này đã có khoá đồng bộ');
     sync.generateKey();
     return sync.publicConfig();
   }));

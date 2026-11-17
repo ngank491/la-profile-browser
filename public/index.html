@@ -168,7 +168,7 @@
       </details>
       <p class="error" id="profile-error" hidden></p>
       <div class="dlg-actions">
-        <button class="btn" value="cancel" formnovalidate>Huỷ</button>
+        <button type="button" class="btn" data-close>Huỷ</button>
         <button class="btn primary" id="btn-save-profile" value="save">Lưu</button>
       </div>
     </form>
@@ -188,7 +188,7 @@
       </div>
       <p class="muted">Mỗi profile được sinh fingerprint riêng. Nên mỗi tài khoản một profile và một proxy cố định.</p>
       <p class="error" id="bulk-error" hidden></p>
-      <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Huỷ</button><button class="btn primary" value="ok">Tạo</button></div>
+      <div class="dlg-actions"><button type="button" class="btn" data-close>Huỷ</button><button class="btn primary" value="ok">Tạo</button></div>
     </form>
   </dialog>
 
@@ -204,7 +204,7 @@
         <label>Mật khẩu <input name="password" type="password" autocomplete="new-password" placeholder=""></label>
       </div>
       <p class="error" id="proxy-error" hidden></p>
-      <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Huỷ</button><button class="btn primary" value="ok">Lưu</button></div>
+      <div class="dlg-actions"><button type="button" class="btn" data-close>Huỷ</button><button class="btn primary" value="ok">Lưu</button></div>
     </form>
   </dialog>
 
@@ -217,7 +217,7 @@
       </label>
       <textarea name="text" rows="10" spellcheck="false"></textarea>
       <p class="error" id="import-error" hidden></p>
-      <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Huỷ</button><button class="btn primary" value="ok">Nhập</button></div>
+      <div class="dlg-actions"><button type="button" class="btn" data-close>Huỷ</button><button class="btn primary" value="ok">Nhập</button></div>
     </form>
   </dialog>
 
@@ -225,7 +225,7 @@
     <form method="dialog" id="form-pick">
       <h2 id="pick-title"></h2>
       <div id="pick-body"></div>
-      <div class="dlg-actions"><button class="btn" value="cancel" formnovalidate>Huỷ</button><button class="btn primary" value="ok">Áp dụng</button></div>
+      <div class="dlg-actions"><button type="button" class="btn" data-close>Huỷ</button><button class="btn primary" value="ok">Áp dụng</button></div>
     </form>
   </dialog>
 
@@ -238,7 +238,7 @@
         <li><b>Giữ bản máy này</b>: đẩy dữ liệu máy này lên hub, đè bản của máy khác.</li>
       </ul>
       <div class="dlg-actions">
-        <button class="btn" value="cancel">Để sau</button>
+        <button type="button" class="btn" data-close>Để sau</button>
         <button class="btn" value="local">Giữ bản máy này</button>
         <button class="btn primary" value="remote">Lấy bản trên hub</button>
       </div>

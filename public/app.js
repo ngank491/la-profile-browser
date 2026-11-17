@@ -45,10 +45,17 @@
     if (dlg.open) return;
     dlg.showModal();
   }
+  $('#dlg-token').addEventListener('cancel', (e) => e.preventDefault()); // Esc không được đóng (sẽ kẹt không có token)
   $('#form-token').addEventListener('submit', () => {
     token = $('#form-token').token.value.trim();
     try { sessionStorage.setItem('lapb-token', token); } catch { /* bỏ qua */ }
     refreshAll();
+  });
+
+  // Nút Huỷ là type=button (để Enter trong ô nhập không bấm nhầm Huỷ) => tự đóng hộp thoại.
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-close]');
+    if (b) b.closest('dialog').close('cancel');
   });
 
   function toast(msg, kind = '') {
@@ -108,6 +115,9 @@
   function renderGroups() {
     const groups = [...new Set(state.profiles.map((p) => p.group).filter(Boolean))].sort();
     const sel = $('#filter-group');
+    const key = groups.join('\u0001');
+    if (sel.dataset.groups === key) return; // không dựng lại (tránh đóng dropdown đang mở)
+    sel.dataset.groups = key;
     const cur = sel.value;
     sel.innerHTML = '<option value="">Mọi nhóm</option>' + groups.map((g) => `<option>${esc(g)}</option>`).join('');
     sel.value = groups.includes(cur) ? cur : '';
@@ -118,6 +128,7 @@
     const s = p.sync;
     if (!s) return '';
     if (s.conflict) return '<div class="tag-conflict">⚠ Xung đột đồng bộ</div>';
+    if (s.lostLock) return '<div class="tag-conflict">⚠ Máy khác đã mở cưỡng bức — thay đổi ở máy này sẽ bị đánh dấu xung đột</div>';
     if (s.syncing) return '<div class="tag-sync">⟳ Đang đồng bộ…</div>';
     if (s.lockedBy && !p.running) return `<div class="tag-lock">🔒 Đang mở ở máy “${esc(s.lockedBy)}”</div>`;
     if (s.offline) return '<div class="tag-sync">Mở offline (chưa đồng bộ)</div>';
@@ -158,9 +169,9 @@
     const slice = list.slice((state.page - 1) * PAGE_SIZE, state.page * PAGE_SIZE);
 
     $('#profile-rows').innerHTML = slice.map((p) => `
-      <tr data-id="${p.id}">
+      <tr data-id="${esc(p.id)}">
         <td class="chk"><input type="checkbox" class="row-chk" ${state.selected.has(p.id) ? 'checked' : ''} aria-label="Chọn"></td>
-        <td><div class="name">${esc(p.name)}<span class="pid" title="ID dùng cho API">${p.id}</span></div>${(p.tags || []).map((t) => `<span class="chip">${esc(t)}</span>`).join('')}</td>
+        <td><div class="name">${esc(p.name)}<span class="pid" title="ID dùng cho API">${esc(p.id)}</span></div>${(p.tags || []).map((t) => `<span class="chip">${esc(t)}</span>`).join('')}</td>
         <td>${p.group ? esc(p.group) : '<span class="muted">—</span>'}</td>
         <td>${proxyCell(p)}</td>
         <td>${statusCell(p)}</td>
@@ -190,7 +201,8 @@
     $('#sel-count').textContent = state.selected.size;
   }
 
-  ['#q', '#filter-group', '#filter-status'].forEach((s) => $(s).addEventListener('input', () => { state.page = 1; renderProfiles(); }));
+  // đổi bộ lọc => bỏ chọn (tránh thao tác hàng loạt lên những dòng không còn nhìn thấy)
+  ['#q', '#filter-group', '#filter-status'].forEach((s) => $(s).addEventListener('input', () => { state.page = 1; state.selected.clear(); renderProfiles(); }));
   $('#pager').addEventListener('click', (e) => {
     const b = e.target.closest('[data-page]');
     if (b) { state.page = Number(b.dataset.page); renderProfiles(); }
@@ -234,6 +246,7 @@
 
   function resolveConflict(id) {
     const p = state.profiles.find((x) => x.id === id);
+    if ($('#dlg-conflict').open) { toast(`“${p ? p.name : id}” cũng bị xung đột đồng bộ — bấm “Giải quyết” ở dòng đó sau.`, 'err'); return; }
     const c = p?.sync?.conflict || {};
     $('#conflict-text').textContent = `Profile “${p ? p.name : id}”: máy này có thay đổi chưa đồng bộ (dựa trên phiên bản ${c.localVersion ?? '?'}), trong khi hub đã có phiên bản ${c.remoteVersion ?? 'mới hơn'} từ máy khác.`;
     const dlg = $('#dlg-conflict');
@@ -304,7 +317,7 @@
     if (act === 'delete') await deleteProfiles(ids);
     if (act === 'proxy') {
       const v = await pick('Gán proxy cho ' + ids.length + ' profile',
-        `<label>Proxy<select name="v"><option value="">Không dùng proxy</option><option value="__rr">Xoay vòng qua tất cả proxy</option>${state.proxies.map((p) => `<option value="${p.id}">${esc(proxyLabel(p))} (${esc(p.type)})</option>`).join('')}</select></label>`);
+        `<label>Proxy<select name="v"><option value="">Không dùng proxy</option><option value="__rr">Xoay vòng qua tất cả proxy</option>${state.proxies.map((p) => `<option value="${esc(p.id)}">${esc(proxyLabel(p))} (${esc(p.type)})</option>`).join('')}</select></label>`);
       if (v === null) return;
       let i = 0;
       for (const id of ids) {
@@ -345,7 +358,9 @@
     f.lcCustom.hidden = f.lcMode.value !== 'custom';
   }
 
-  function openProfileDialog(id = null) {
+  async function openProfileDialog(id = null) {
+    // danh sách proxy có thể đã đổi (máy khác đồng bộ về, tạo qua API) => tải lại trước khi dựng ô chọn
+    try { await loadProxies(); } catch { /* dùng danh sách đang có */ }
     const f = $('#form-profile');
     const p = id ? state.profiles.find((x) => x.id === id) : null;
     state.editingId = id;
@@ -353,7 +368,7 @@
     $('#profile-error').hidden = true;
     $('#dlg-profile-title').textContent = p ? `Sửa profile “${p.name}”` : 'Tạo profile';
     f.proxyId.innerHTML = '<option value="">Không dùng proxy (mạng của máy)</option>' +
-      state.proxies.map((x) => `<option value="${x.id}">${esc(proxyLabel(x))} — ${esc(x.type)}${x.lastCheck?.ok ? ' · ' + esc(x.lastCheck.country) : ''}</option>`).join('');
+      state.proxies.map((x) => `<option value="${esc(x.id)}">${esc(proxyLabel(x))} — ${esc(x.type)}${x.lastCheck?.ok ? ' · ' + esc(x.lastCheck.country) : ''}</option>`).join('');
 
     const fp = p?.fingerprint || { timezone: 'auto', locale: 'auto', geolocation: 'auto', webrtc: 'proxy_only', noise: { canvas: true, audio: true } };
     f.name.value = p?.name || `Profile ${state.profiles.length + 1}`;
@@ -361,6 +376,10 @@
     f.tags.value = (p?.tags || []).join(', ');
     f.notes.value = p?.notes || '';
     f.startUrl.value = p?.startUrl || '';
+    if (p?.proxyId && !state.proxies.some((x) => x.id === p.proxyId)) {
+      // proxy đang gán chưa có ở máy này: giữ nguyên, KHÔNG âm thầm bỏ proxy (sẽ lộ IP thật)
+      f.proxyId.insertAdjacentHTML('beforeend', `<option value="${esc(p.proxyId)}">Proxy đang gán (chưa đồng bộ về máy này)</option>`);
+    }
     f.proxyId.value = p?.proxyId || '';
 
     const mode = (v) => (v === 'auto' || v === 'system' ? v : 'custom');
@@ -456,7 +475,7 @@
   }
   function renderProxies() {
     $('#proxy-rows').innerHTML = state.proxies.map((p) => `
-      <tr data-id="${p.id}">
+      <tr data-id="${esc(p.id)}">
         <td>${p.name ? esc(p.name) : '<span class="muted">—</span>'}</td>
         <td>${esc(p.type.toUpperCase())}</td>
         <td><code>${esc(p.host)}:${p.port}</code></td>
@@ -672,5 +691,7 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
   setInterval(() => {
     if (document.hidden || !token || $('dialog[open]')) return;
     loadProfiles().catch(() => {});
+    // proxy có thể được máy khác đồng bộ về; khi đang ở tab Proxy thì không dựng lại bảng (tránh mất trạng thái "đang kiểm tra")
+    if ($('#tab-proxies').hidden) api('GET', '/proxies').then((l) => { state.proxies = l; }).catch(() => {});
   }, 3000);
 })();

@@ -19,6 +19,7 @@ const { pipeline } = require('stream/promises');
 const tar = require('tar');
 const secret = require('./secret');
 const { httpError } = require('./store');
+const { renameRetry, moveToTrash, purgeTrash, cleanDir } = require('./fsutil');
 
 const MAGIC = Buffer.from('LAPB1');
 const HEARTBEAT_MS = 30 * 1000;
@@ -62,6 +63,10 @@ function hashStream(hash) {
 }
 
 const CONNECT_PREFIX = 'lapb1.';
+const ID_RE = /^[a-f0-9]{12}$/;
+// File gắn với máy: không có trong gói (không dùng được ở máy khác) và phải GIỮ LẠI khi khôi phục bản từ máy khác.
+// Local State chứa khoá giải mã Login Data trên Windows nên phải đi cùng.
+const MACHINE_BOUND = ['Local State', 'Default/Login Data', 'Default/Login Data-journal', 'Default/Login Data For Account', 'Default/Login Data For Account-journal'];
 
 class SyncClient extends EventEmitter {
   constructor({ store, dataDir }) {
@@ -72,17 +77,29 @@ class SyncClient extends EventEmitter {
     this.pending = new Set();  // id đang tải lên / tải về
     this.held = new Set();     // id máy này đang giữ khoá trên hub
     this.offline = new Set();  // id đang mở ở chế độ không đồng bộ
+    this.lostLock = new Set(); // id bị máy khác giành khoá trong lúc đang mở
+    this.prevDirty = new Map();
     this.locks = {};           // khoá trên hub (từ lần đồng bộ gần nhất)
     this.remoteVersions = {};
     this.cookieHashes = new Map();
-    this.deferredDeletes = new Map();
     this.keyOk = false;
     this.status = { connected: false, lastSyncAt: null, lastError: null };
     this.launcher = null; // gán sau (tránh phụ thuộc vòng)
   }
 
   // ---------------- cấu hình ----------------
-  get cfg() { return this.store.getSetting('sync', null) || {}; }
+  // Token hub và khoá đồng bộ được mã hoá bằng secret.key của máy (giống mật khẩu proxy).
+  get cfg() {
+    const c = this.store.getSetting('sync', null) || {};
+    if (c.token || c.key) { // chuyển từ bản cũ lưu dạng rõ
+      const { token, key, ...rest } = c;
+      if (token) rest.tokenEnc = secret.encrypt(this.store.key, token);
+      if (key) rest.keyEnc = secret.encrypt(this.store.key, key);
+      this.store.setSetting('sync', rest);
+      return rest;
+    }
+    return c;
+  }
   setCfg(patch) {
     const c = { ...this.cfg, ...patch };
     if (!c.deviceId) c.deviceId = crypto.randomBytes(8).toString('hex');
@@ -90,29 +107,38 @@ class SyncClient extends EventEmitter {
     this.store.setSetting('sync', c);
     return c;
   }
+  token() { const c = this.cfg; return c.tokenEnc ? secret.decrypt(this.store.key, c.tokenEnc) : ''; }
+  keyB64() { const c = this.cfg; return c.keyEnc ? secret.decrypt(this.store.key, c.keyEnc) : ''; }
+  key() { return Buffer.from(this.keyB64(), 'base64'); }
+
   configure(patch) {
     const before = this.cfg;
     const next = {};
     if (patch.url !== undefined) {
       const u = String(patch.url).trim().replace(/\/+$/, '');
-      if (u && !/^https?:\/\/[^\s]+$/.test(u)) throw httpError(400, 'Địa chỉ hub không hợp lệ (vd http://192.168.1.8:8094)');
+      if (u && !/^https?:\/\/[^\s/]+(:\d+)?$/.test(u)) throw httpError(400, 'Địa chỉ hub không hợp lệ (vd http://192.168.1.8:8094)');
       next.url = u;
     }
-    if (patch.token !== undefined) next.token = String(patch.token).trim();
+    if (patch.token !== undefined) {
+      const t = String(patch.token).trim();
+      next.tokenEnc = t ? secret.encrypt(this.store.key, t) : '';
+    }
     if (patch.deviceName !== undefined) next.deviceName = String(patch.deviceName).trim().slice(0, 80) || os.hostname();
+    let keyChanged = false;
     if (patch.key !== undefined) {
       const k = String(patch.key).trim();
       if (k && Buffer.from(k, 'base64').length !== 32) throw httpError(400, 'Khoá đồng bộ không hợp lệ');
-      next.key = k;
+      keyChanged = k !== this.keyB64();
+      next.keyEnc = k ? secret.encrypt(this.store.key, k) : '';
     }
     if (patch.enabled !== undefined) next.enabled = !!patch.enabled;
-    // đổi hub hoặc khoá => đồng bộ lại từ đầu
-    if ((next.url !== undefined && next.url !== before.url) || (next.key !== undefined && next.key !== before.key)) {
-      Object.assign(next, { lastRev: 0, lastPushAt: '' });
+    // đổi hub hoặc khoá => đồng bộ lại từ đầu (hubId rỗng => lần kết nối tới sẽ đặt lại phiên bản)
+    if ((next.url !== undefined && next.url !== before.url) || keyChanged) {
+      Object.assign(next, { lastRev: 0, hubId: null });
       this.keyOk = false;
     }
     const merged = { ...before, ...next };
-    if (merged.enabled && !(merged.url && merged.token && merged.key)) {
+    if (merged.enabled && !(merged.url && merged.tokenEnc && merged.keyEnc)) {
       if (next.enabled) throw httpError(400, 'Cần đủ địa chỉ hub, token và khoá đồng bộ trước khi bật');
       next.enabled = false; // xoá bớt thông tin => tự tắt đồng bộ
     }
@@ -123,26 +149,29 @@ class SyncClient extends EventEmitter {
   generateKey() { return this.configure({ key: crypto.randomBytes(32).toString('base64') }); }
   connectCode() {
     const c = this.cfg;
-    if (!c.url || !c.token || !c.key) throw httpError(400, 'Chưa cấu hình đủ hub và khoá');
-    return CONNECT_PREFIX + Buffer.from(JSON.stringify({ u: c.url, t: c.token, k: c.key })).toString('base64url');
+    if (!c.url || !c.tokenEnc || !c.keyEnc) throw httpError(400, 'Chưa cấu hình đủ hub và khoá');
+    return CONNECT_PREFIX + Buffer.from(JSON.stringify({ u: c.url, t: this.token(), k: this.keyB64() })).toString('base64url');
   }
   useConnectCode(code) {
     const s = String(code || '').trim();
     if (!s.startsWith(CONNECT_PREFIX)) throw httpError(400, 'Mã kết nối không đúng định dạng');
     let j;
     try { j = JSON.parse(Buffer.from(s.slice(CONNECT_PREFIX.length), 'base64url').toString('utf8')); } catch { throw httpError(400, 'Mã kết nối hỏng'); }
+    if (!j || typeof j.u !== 'string' || typeof j.t !== 'string' || typeof j.k !== 'string') throw httpError(400, 'Mã kết nối hỏng');
     return this.configure({ url: j.u, token: j.t, key: j.k, enabled: true });
   }
   publicConfig() {
     const c = this.cfg;
     return {
-      enabled: !!c.enabled, url: c.url || '', hasToken: !!c.token, hasKey: !!c.key,
+      enabled: !!c.enabled, url: c.url || '', hasToken: !!c.tokenEnc, hasKey: !!c.keyEnc,
       deviceId: c.deviceId || null, deviceName: c.deviceName || os.hostname(), ...this.status,
     };
   }
-  enabled() { const c = this.cfg; return !!(c.enabled && c.url && c.token && c.key); }
-  key() { return Buffer.from(this.cfg.key, 'base64'); }
-  profileDir(id) { return path.join(this.dataDir, 'profiles', id); }
+  enabled() { const c = this.cfg; return !!(c.enabled && c.url && c.tokenEnc && c.keyEnc); }
+  profileDir(id) {
+    if (!ID_RE.test(id)) throw httpError(400, 'id profile không hợp lệ');
+    return path.join(this.dataDir, 'profiles', id);
+  }
   tmpDir() { const d = path.join(this.dataDir, 'sync-tmp'); fs.mkdirSync(d, { recursive: true }); return d; }
 
   // ---------------- HTTP tới hub ----------------
@@ -152,7 +181,7 @@ class SyncClient extends EventEmitter {
     try {
       res = await fetch(`${c.url}/hub/v1${p}`, {
         method,
-        headers: { Authorization: `Bearer ${c.token}`, ...(json ? { 'content-type': 'application/json' } : {}), ...headers },
+        headers: { Authorization: `Bearer ${this.token()}`, ...(json ? { 'content-type': 'application/json' } : {}), ...headers },
         body: json ? JSON.stringify(json) : body,
         duplex: body ? 'half' : undefined,
         signal: AbortSignal.timeout(long ? 60 * 60 * 1000 : 15000),
@@ -174,17 +203,26 @@ class SyncClient extends EventEmitter {
   }
   async ping() { return this.req('GET', '/ping'); }
 
-  encRecord(obj) { return secret.encrypt(this.key(), JSON.stringify(obj)); }
-  decRecord(blob) { return JSON.parse(secret.decrypt(this.key(), blob)); }
+  // Bản ghi mã hoá kèm kind + id bên trong => hub không thể tráo bản ghi giữa các id.
+  encRecord(kind, id, obj) { return secret.encrypt(this.key(), JSON.stringify({ ...obj, _k: kind, _id: id })); }
+  decRecord(rec) {
+    const obj = JSON.parse(secret.decrypt(this.key(), rec.blob));
+    if (obj._k !== rec.kind || obj._id !== rec.id) throw new Error('bản ghi không khớp kind/id');
+    delete obj._k; delete obj._id;
+    return obj;
+  }
 
   async _checkKey() {
-    const cat = await this.req('GET', '/catalog?since=0');
-    const kc = cat.records.find((r) => r.kind === 'meta' && r.id === 'keycheck');
-    if (kc) {
-      try { if (this.decRecord(kc.blob).check !== 'lapb-keycheck') throw new Error('x'); }
-      catch { throw httpError(400, 'Khoá đồng bộ của máy này không khớp với hub. Dùng mã kết nối từ máy đã đồng bộ.'); }
-    } else {
-      await this.req('POST', '/catalog', { json: { records: [{ kind: 'meta', id: 'keycheck', updatedAt: new Date().toISOString(), blob: this.encRecord({ check: 'lapb-keycheck' }) }] } });
+    const verify = (cat) => {
+      const kc = cat.records.find((r) => r.kind === 'meta' && r.id === 'keycheck');
+      if (!kc) return false;
+      try { if (this.decRecord(kc).check === 'lapb-keycheck') return true; } catch { /* sai khoá */ }
+      throw httpError(400, 'Khoá đồng bộ của máy này không khớp với hub. Dùng mã kết nối từ máy đã đồng bộ.');
+    };
+    if (!verify(await this.req('GET', '/catalog?since=0'))) {
+      await this.req('POST', '/catalog', { json: { records: [{ kind: 'meta', id: 'keycheck', updatedAt: new Date().toISOString(), blob: this.encRecord('meta', 'keycheck', { check: 'lapb-keycheck' }) }] } });
+      // đọc lại: nếu máy khác (khoá khác) ghi trước một tích tắc thì bản của mình bị hub bỏ qua
+      if (!verify(await this.req('GET', '/catalog?since=0'))) throw httpError(502, 'Hub không lưu được bản ghi kiểm tra khoá');
     }
     this.keyOk = true;
   }
@@ -196,6 +234,8 @@ class SyncClient extends EventEmitter {
   }
   start() {
     this.store.onChange = () => { if (this.enabled()) this.scheduleSoon(); };
+    cleanDir(path.join(this.dataDir, 'sync-tmp')); // rác từ lần chạy trước bị ngắt
+    purgeTrash(this.dataDir);
     this.loop = setInterval(() => {
       if (!this.enabled()) return;
       this.syncCatalog().then(() => this.retryDirty()).catch(() => {});
@@ -204,59 +244,71 @@ class SyncClient extends EventEmitter {
   }
   stop() { clearInterval(this.loop); clearTimeout(this.debounce); }
 
+  // Lần đầu gặp hub (hoặc hub mới / hub bị dựng lại): phiên bản cũ vô nghĩa => đặt về 0,
+  // đẩy lại toàn bộ danh mục. Thay đổi chưa đồng bộ (dirty) vẫn giữ.
+  _adoptHub(hubId) {
+    const c = this.cfg;
+    if (hubId && c.hubId === hubId) return;
+    this.store.resetSyncVersions();
+    this.store.markAllPending();
+    this.setCfg({ hubId: hubId || null, lastRev: 0 });
+  }
+
   async syncCatalog() {
     if (!this.enabled()) return null;
     if (this.syncing) { this.again = true; return this.syncing; }
     this.syncing = (async () => {
       try {
         if (!this.keyOk) await this._checkKey();
-        const c = this.cfg;
-        // 1) đẩy thay đổi của máy này
-        const startedAt = new Date().toISOString();
-        const ch = this.store.changedSince(c.lastPushAt || '');
+        const ping = await this.ping();
+        this._adoptHub(ping.hubId);
+        // 1) đẩy các dòng chờ (pending) của máy này
+        const ch = this.store.pendingChanges();
         const records = [
-          ...ch.proxies.map((p) => ({ kind: 'proxy', id: p.id, updatedAt: p.updatedAt, blob: this.encRecord({ ...p, lastCheck: undefined, hasPassword: undefined }) })),
-          ...ch.profiles.map((p) => ({ kind: 'profile', id: p.id, updatedAt: p.updatedAt, blob: this.encRecord({ ...p, lastOpenedAt: undefined }) })),
-          ...ch.tombstones.map((t) => ({ kind: t.kind, id: t.id, updatedAt: t.deleted_at, deleted: true })),
+          ...ch.proxies.map((p) => ({ kind: 'proxy', id: p.id, updatedAt: p.updatedAt, blob: this.encRecord('proxy', p.id, { ...p, lastCheck: undefined, hasPassword: undefined }) })),
+          ...ch.profiles.map((p) => ({ kind: 'profile', id: p.id, updatedAt: p.updatedAt, blob: this.encRecord('profile', p.id, { ...p, lastOpenedAt: undefined }) })),
+          // lệnh xoá cũng được mã hoá + ký => hub / người có token hub không thể giả lệnh xoá
+          ...ch.tombstones.map((t) => ({ kind: t.kind, id: t.id, updatedAt: t.deleted_at, deleted: true, blob: this.encRecord(t.kind, t.id, { deletedAt: t.deleted_at, tomb: true }) })),
         ];
         for (let i = 0; i < records.length; i += 200) {
-          await this.req('POST', '/catalog', { json: { records: records.slice(i, i + 200) } });
+          const batch = records.slice(i, i + 200);
+          await this.req('POST', '/catalog', { json: { records: batch } });
+          this.store.markPushed(batch);
         }
-        this.setCfg({ lastPushAt: startedAt });
 
         // 2) kéo thay đổi từ máy khác
+        const c = this.cfg;
         const r = await this.req('GET', `/catalog?since=${c.lastRev || 0}`);
         const order = { proxy: 0, profile: 1 };
-        const recs = r.records.filter((x) => x.kind !== 'meta').sort((a, b) => (a.deleted - b.deleted) || (order[a.kind] - order[b.kind]));
+        const recs = r.records.filter((x) => x.kind !== 'meta').sort((a, b) => (a.deleted - b.deleted) || (order[a.kind] - order[b.kind]) || (a.rev - b.rev));
         let changed = 0;
+        let retryFrom = Infinity; // bản ghi chưa áp được vì lý do tạm thời => lần sau kéo lại từ đây
         const errors = [];
         for (const rec of recs) {
           try {
+            if (!ID_RE.test(rec.id)) throw new Error('id không hợp lệ');
+            const obj = this.decRecord(rec);
             if (rec.deleted) {
-              if (rec.kind === 'profile' && this.launcher?.isBusy(rec.id)) { this.deferredDeletes.set(rec.id, rec.updatedAt); continue; }
+              if (!obj.tomb || obj.deletedAt !== rec.updatedAt) throw new Error('lệnh xoá không hợp lệ');
+              if (rec.kind === 'profile' && (this.launcher?.isBusy(rec.id))) { retryFrom = Math.min(retryFrom, rec.rev); continue; }
               if (this.store.applyRemoteDelete(rec.kind, rec.id, rec.updatedAt)) {
                 changed++;
-                if (rec.kind === 'profile') fs.rmSync(this.profileDir(rec.id), { recursive: true, force: true });
+                if (rec.kind === 'profile') moveToTrash(this.dataDir, this.profileDir(rec.id));
               }
             } else {
-              const obj = this.decRecord(rec.blob);
+              if (obj.id !== rec.id || obj.updatedAt !== rec.updatedAt) throw new Error('bản ghi không khớp');
               const ok = rec.kind === 'proxy' ? this.store.applyRemoteProxy(obj) : this.store.applyRemoteProfile(obj);
               if (ok) changed++;
             }
           } catch (e) {
-            errors.push(`${rec.kind} ${rec.id}: ${e.message}`);
+            errors.push(`${rec.kind} ${rec.id}: ${e.message}`); // lỗi vĩnh viễn (sai khoá, giả mạo): bỏ qua
           }
-        }
-        for (const [id, at] of this.deferredDeletes) {
-          if (this.launcher?.isBusy(id)) continue;
-          this.deferredDeletes.delete(id);
-          if (this.store.applyRemoteDelete('profile', id, at)) { changed++; fs.rmSync(this.profileDir(id), { recursive: true, force: true }); }
         }
         this.locks = r.locks || {};
         this.remoteVersions = r.versions || {};
-        this.setCfg({ lastRev: r.rev });
+        this.setCfg({ lastRev: retryFrom === Infinity ? r.rev : Math.min(r.rev, retryFrom - 1) });
         this.status.lastSyncAt = new Date().toISOString();
-        this.status.lastError = errors.length ? `Không áp được ${errors.length} bản ghi: ${errors[0]}` : null;
+        this.status.lastError = errors.length ? `Bỏ qua ${errors.length} bản ghi không hợp lệ: ${errors[0]}` : null;
         if (changed) this.emit('changed');
         return { pushed: records.length, pulled: changed };
       } catch (e) {
@@ -276,7 +328,7 @@ class SyncClient extends EventEmitter {
     const me = this.cfg.deviceId;
     return {
       version: st.version, dirty: st.dirty, conflict: st.conflict, syncing: this.pending.has(id),
-      remoteVersion: this.remoteVersions[id] || 0, offline: this.offline.has(id),
+      remoteVersion: this.remoteVersions[id] || 0, offline: this.offline.has(id), lostLock: this.lostLock.has(id),
       lockedBy: lock && lock.deviceId !== me && !this.held.has(id) ? lock.deviceName : null,
     };
   }
@@ -301,20 +353,21 @@ class SyncClient extends EventEmitter {
   // Chờ mọi việc đồng bộ đang dở (dùng trước khi thoát app).
   async drain(timeoutMs = 10 * 60 * 1000) {
     const all = Promise.all([...this.queues.values()]);
-    await Promise.race([all, new Promise((r) => setTimeout(r, timeoutMs))]);
+    await Promise.race([all, new Promise((r) => setTimeout(r, timeoutMs).unref())]);
   }
+  hasPendingWork() { return this.queues.size > 0; }
 
   async _lock(id, force = false) {
     const c = this.cfg;
     try {
       const r = await this.req('POST', `/profiles/${id}/lock`, { json: { deviceId: c.deviceId, deviceName: c.deviceName, force } });
       this.held.add(id);
+      this.lostLock.delete(id);
       return r;
     } catch (e) {
       if (e.hubStatus === 410) {
-        // đã bị xoá ở máy khác => xoá luôn ở máy này
-        this.store.applyRemoteDelete('profile', id, new Date().toISOString());
-        fs.rmSync(this.profileDir(id), { recursive: true, force: true });
+        // Chỉ là gợi ý từ hub: kéo catalog để áp lệnh xoá đã ký (nếu có thật), không tự xoá dữ liệu.
+        await this.syncCatalog().catch(() => {});
         throw httpError(410, 'Profile này đã bị xoá ở máy khác');
       }
       if (e.hubStatus === 423) e.lock = e.hub.lock;
@@ -326,11 +379,28 @@ class SyncClient extends EventEmitter {
     this.held.delete(id);
     await this.req('POST', `/profiles/${id}/unlock`, { json: { deviceId: this.cfg.deviceId } }).catch(() => {});
   }
+  // Giữ khoá sống trong lúc tải về / đóng gói / tải lên (có thể lâu hơn hạn 2 phút của khoá).
+  async _withHeartbeat(id, fn) {
+    const t = setInterval(() => this.heartbeat(id), HEARTBEAT_MS);
+    try { return await fn(); } finally { clearInterval(t); }
+  }
+
+  // Lần tải lên trước có thể đã thành công trên hub nhưng mất phản hồi: nếu hub đang giữ đúng gói đó thì nhận luôn.
+  async _reconcilePending(id, hubVersion, hubSha) {
+    const st = this.store.getSyncState(id);
+    if (!st.pendingSha || hubVersion !== st.version + 1) return false;
+    const sha = hubSha || (await this.req('GET', `/profiles/${id}/state`)).sha256;
+    if (sha !== st.pendingSha) return false;
+    this.store.setSyncState(id, { version: hubVersion, pendingSha: null, conflict: null });
+    return true;
+  }
 
   // ---------------- vòng đời mở / đóng ----------------
   // Gọi trước khi mở trình duyệt. Trả về { restored, tookOverFrom, offline }.
   beforeStart(id, { force = false, offline = false } = {}) {
     return this._enqueue(id, async () => {
+      const before = this.store.getSyncState(id);
+      this.prevDirty.set(id, before.dirty);
       if (offline) {
         this.offline.add(id);
         this.store.setSyncState(id, { dirty: true });
@@ -338,20 +408,29 @@ class SyncClient extends EventEmitter {
       }
       const lock = await this._lock(id, force);
       try {
-        const local = this.store.getSyncState(id);
-        const remoteV = lock.version;
-        if (local.dirty && remoteV > local.version) {
-          this.store.setSyncState(id, { conflict: { remoteVersion: remoteV, localVersion: local.version, at: new Date().toISOString() } });
-          throw httpError(409, 'Xung đột: profile vừa được dùng ở máy khác trong khi máy này có thay đổi chưa đồng bộ. Hãy chọn giữ bản nào.');
-        }
-        let restored = false;
-        if (remoteV > local.version) {
-          await this._download(id);
-          this.store.setSyncState(id, { version: remoteV, dirty: false, conflict: null });
-          restored = true;
-        }
-        this.locks[id] = { deviceId: this.cfg.deviceId, deviceName: this.cfg.deviceName };
-        return { restored, tookOverFrom: lock.tookOverFrom || null, offline: false };
+        return await this._withHeartbeat(id, async () => {
+          await this._reconcilePending(id, lock.version, lock.sha256);
+          const local = this.store.getSyncState(id);
+          const remoteV = lock.version;
+          let restored = false;
+          if (remoteV < local.version) {
+            // hub bị khôi phục về bản cũ hơn: dữ liệu máy này mới hơn => sẽ đẩy lên khi đóng
+            this.store.setSyncState(id, { version: remoteV, dirty: true });
+          } else if (remoteV > local.version) {
+            if (local.dirty) {
+              this.store.setSyncState(id, { conflict: { remoteVersion: remoteV, localVersion: local.version, at: new Date().toISOString() } });
+              throw httpError(409, 'Xung đột: profile vừa được dùng ở máy khác trong khi máy này có thay đổi chưa đồng bộ. Hãy chọn giữ bản nào.');
+            }
+            await this._download(id);
+            this.store.setSyncState(id, { version: remoteV, conflict: null });
+            restored = true;
+          }
+          // Đánh dấu "có thay đổi chưa đồng bộ" NGAY khi mở: máy tắt đột ngột thì lần sau vẫn biết để đẩy lên
+          // (hoặc báo xung đột) thay vì bị bản của máy khác ghi đè.
+          this.store.setSyncState(id, { dirty: true });
+          this.locks[id] = { deviceId: this.cfg.deviceId, deviceName: this.cfg.deviceName };
+          return { restored, tookOverFrom: lock.tookOverFrom || null, offline: false };
+        });
       } catch (e) {
         await this._unlock(id);
         throw e;
@@ -359,10 +438,14 @@ class SyncClient extends EventEmitter {
     });
   }
 
-  // Mở trình duyệt thất bại sau beforeStart => trả khoá.
-  async abortStart(id) {
-    this.offline.delete(id);
-    await this._unlock(id);
+  // Mở trình duyệt thất bại sau beforeStart => trả khoá, khôi phục cờ dirty như trước khi mở.
+  abortStart(id) {
+    return this._enqueue(id, async () => {
+      this.offline.delete(id);
+      if (this.prevDirty.has(id)) this.store.setSyncState(id, { dirty: this.prevDirty.get(id) });
+      this.prevDirty.delete(id);
+      await this._unlock(id);
+    });
   }
 
   async heartbeat(id) {
@@ -372,8 +455,11 @@ class SyncClient extends EventEmitter {
     } catch (e) {
       if (e.hubStatus === 409) {
         this.held.delete(id);
-        this.status.lastError = `Mất khoá profile ${id}: ${e.message}`;
+        this.lostLock.add(id);
+        this.status.lastError = `Profile ${id} đã bị máy khác mở cưỡng bức — thay đổi trên máy này sẽ không được đẩy lên tự động`;
         this.emit('lost-lock', id);
+      } else {
+        this.status.lastError = `Không gửi được heartbeat lên hub: ${e.message}`;
       }
     }
   }
@@ -382,33 +468,39 @@ class SyncClient extends EventEmitter {
   afterStop(id) {
     return this._enqueue(id, async () => {
       const wasOffline = this.offline.delete(id);
+      this.prevDirty.delete(id);
+      const markConflict = (remoteVersion) => {
+        const st = this.store.getSyncState(id);
+        this.store.setSyncState(id, { conflict: { remoteVersion, localVersion: st.version, at: new Date().toISOString() } });
+        this.status.lastError = `Xung đột đồng bộ ở profile ${id}${wasOffline ? ' (mở offline)' : ''}`;
+      };
       try {
         if (!this.store.getProfile(id)) return; // đã bị xoá
         this.store.setSyncState(id, { dirty: true });
         if (!this.held.has(id)) {
-          // mở offline hoặc mất khoá => phải lấy lại khoá và kiểm tra không có ai đẩy bản mới hơn
-          const lock = await this._lock(id);
-          const local = this.store.getSyncState(id);
-          if (lock.version !== local.version) {
-            this.store.setSyncState(id, { conflict: { remoteVersion: lock.version, localVersion: local.version, at: new Date().toISOString() } });
-            this.status.lastError = `Xung đột đồng bộ ở profile ${id}${wasOffline ? ' (mở offline)' : ''}`;
-            return;
+          // mở offline / mất khoá / đẩy lại sau lỗi mạng => lấy lại khoá và kiểm tra không ai đẩy bản mới hơn
+          let lock;
+          try { lock = await this._lock(id); } catch (e) {
+            if (e.hubStatus === 423) { markConflict(null); return; } // máy khác đang dùng => dữ liệu đã rẽ nhánh
+            throw e;
           }
+          await this._reconcilePending(id, lock.version, lock.sha256);
+          const local = this.store.getSyncState(id);
+          if (lock.version < local.version) this.store.setSyncState(id, { version: lock.version }); // hub bị dựng lại
+          else if (lock.version > local.version) { markConflict(lock.version); return; }
         }
-        await this._upload(id, this.store.getSyncState(id).version);
+        this.lostLock.delete(id);
+        await this._withHeartbeat(id, () => this._upload(id, this.store.getSyncState(id).version));
       } catch (e) {
-        if (e.hubStatus === 409) {
-          const st = this.store.getSyncState(id);
-          this.store.setSyncState(id, { conflict: { remoteVersion: e.hub?.version ?? null, localVersion: st.version, at: new Date().toISOString() } });
-        }
-        this.status.lastError = `Đồng bộ profile ${id} lỗi: ${e.message}`;
+        if (e.hubStatus === 409) markConflict(e.hub?.version ?? null);
+        else this.status.lastError = `Đồng bộ profile ${id} lỗi: ${e.message}`;
       } finally {
         await this._unlock(id);
       }
     });
   }
 
-  // Thử đẩy lại các profile có thay đổi chưa lên hub (lỗi mạng lúc đóng).
+  // Thử đẩy lại các profile có thay đổi chưa lên hub (lỗi mạng lúc đóng, hoặc máy tắt đột ngột khi đang mở).
   async retryDirty() {
     const ids = this.store.all('SELECT profile_id FROM sync_state WHERE dirty = 1 AND conflict IS NULL').map((r) => r.profile_id);
     for (const id of ids) {
@@ -419,16 +511,20 @@ class SyncClient extends EventEmitter {
 
   // Chọn cách giải quyết xung đột: 'remote' = lấy bản trên hub, 'local' = đẩy bản máy này đè lên.
   resolve(id, use) {
+    if (use !== 'remote' && use !== 'local') throw httpError(400, 'use phải là local hoặc remote');
     return this._enqueue(id, async () => {
       if (this.launcher?.isOpen(id)) throw httpError(409, 'Đóng profile trước khi giải quyết xung đột');
       const lock = await this._lock(id);
       try {
-        if (use === 'remote') {
-          if (lock.version > 0) await this._download(id);
-          this.store.setSyncState(id, { version: lock.version, dirty: false, conflict: null });
-        } else if (use === 'local') {
-          await this._upload(id, lock.version);
-        } else throw httpError(400, 'use phải là local hoặc remote');
+        await this._withHeartbeat(id, async () => {
+          if (use === 'remote') {
+            if (lock.version > 0) await this._download(id);
+            this.store.setSyncState(id, { version: lock.version, dirty: false, conflict: null, pendingSha: null });
+          } else {
+            await this._upload(id, lock.version);
+          }
+        });
+        this.lostLock.delete(id);
       } finally {
         await this._unlock(id);
       }
@@ -446,7 +542,7 @@ class SyncClient extends EventEmitter {
     fs.mkdirSync(dir, { recursive: true });
     const tmp = path.join(dir, 'cookies.enc.tmp');
     fs.writeFileSync(tmp, secret.encrypt(this.key(), json));
-    fs.renameSync(tmp, path.join(dir, 'cookies.enc'));
+    renameRetry(tmp, path.join(dir, 'cookies.enc'));
     this.cookieHashes.set(id, h);
   }
 
@@ -474,6 +570,7 @@ class SyncClient extends EventEmitter {
     return n;
   }
 
+  // ---------------- đóng gói / khôi phục ----------------
   // Sự kiện 'close' của Playwright có thể đến trước khi tiến trình Chrome thoát hẳn.
   // Chờ file khoá của Chrome biến mất (Linux/mac: SingletonLock, Windows: lockfile) rồi mới đọc thư mục.
   async _waitBrowserExit(dir, timeoutMs = 20000) {
@@ -488,7 +585,6 @@ class SyncClient extends EventEmitter {
     await new Promise((r) => setTimeout(r, 300));
   }
 
-  // ---------------- đóng gói / khôi phục ----------------
   async _upload(id, baseVersion) {
     const dir = this.profileDir(id);
     fs.mkdirSync(dir, { recursive: true });
@@ -497,21 +593,18 @@ class SyncClient extends EventEmitter {
     try {
       const entries = ['Default', 'LAPB'].filter((e) => fs.existsSync(path.join(dir, e)));
       const hash = crypto.createHash('sha256');
-      if (entries.length) {
-        await pipeline(
-          tar.c({ gzip: { level: 6 }, cwd: dir, portable: true, noMtime: false, filter: (p) => includePath(p) }, entries),
-          encryptStream(this.key()), hashStream(hash), fs.createWriteStream(file),
-        );
-      } else {
-        await pipeline(Readable.from([]), encryptStream(this.key()), hashStream(hash), fs.createWriteStream(file));
-      }
+      const src = entries.length
+        ? tar.c({ gzip: { level: 6 }, cwd: dir, portable: true, filter: (p) => includePath(p) }, entries)
+        : Readable.from([]);
+      await pipeline(src, encryptStream(this.key()), hashStream(hash), fs.createWriteStream(file));
       const sha = hash.digest('hex');
+      this.store.setSyncState(id, { pendingSha: sha }); // phòng mất phản hồi sau khi hub đã nhận
       const r = await this.req('PUT', `/profiles/${id}/bundle`, {
         body: Readable.toWeb(fs.createReadStream(file)),
         headers: { 'x-device-id': this.cfg.deviceId, 'x-base-version': String(baseVersion), 'x-sha256': sha, 'content-type': 'application/octet-stream' },
         long: true,
       });
-      this.store.setSyncState(id, { version: r.version, dirty: false, conflict: null });
+      this.store.setSyncState(id, { version: r.version, dirty: false, conflict: null, pendingSha: null });
       this.remoteVersions[id] = r.version;
       return r;
     } finally {
@@ -539,11 +632,10 @@ class SyncClient extends EventEmitter {
       fs.readSync(fd, tag, 0, 16, size - 16);
       fs.closeSync(fd);
       if (!head.subarray(0, MAGIC.length).equals(MAGIC)) throw httpError(502, 'Gói dữ liệu không đúng định dạng');
-      const decipher = crypto.createDecipheriv('aes-256-gcm', this.key(), head.subarray(MAGIC.length));
+      const decipher = crypto.createDecipheriv('aes-256-gcm', this.key(), head.subarray(MAGIC.length), { authTagLength: 16 });
       decipher.setAuthTag(tag);
       fs.mkdirSync(extractDir, { recursive: true });
-      const bodyLen = size - head.length - 16;
-      if (bodyLen > 0) {
+      if (size - head.length - 16 > 0) {
         await pipeline(
           fs.createReadStream(file, { start: head.length, end: size - 17 }),
           decipher,
@@ -555,22 +647,37 @@ class SyncClient extends EventEmitter {
       fs.mkdirSync(path.join(extractDir, 'LAPB'), { recursive: true });
       fs.writeFileSync(path.join(extractDir, 'LAPB', 'restored'), new Date().toISOString());
 
-      // Hoán đổi thư mục: cũ -> .old, mới -> vị trí profile.
+      // Giữ lại file gắn với máy này (mật khẩu Chrome đã lưu + khoá giải mã của nó).
       const dir = this.profileDir(id);
+      for (const rel of MACHINE_BOUND) {
+        const from = path.join(dir, rel);
+        if (fs.existsSync(from)) {
+          fs.mkdirSync(path.dirname(path.join(extractDir, rel)), { recursive: true });
+          fs.copyFileSync(from, path.join(extractDir, rel));
+        }
+      }
+
+      // Hoán đổi thư mục: cũ -> .old, mới -> vị trí profile (thử lại khi Windows giữ file; lỗi thì trả lại bản cũ).
       const old = `${dir}.old-${Date.now()}`;
       fs.mkdirSync(path.dirname(dir), { recursive: true });
-      if (fs.existsSync(dir)) fs.renameSync(dir, old);
-      fs.renameSync(extractDir, dir);
-      fs.rmSync(old, { recursive: true, force: true });
+      const hadOld = fs.existsSync(dir);
+      if (hadOld) renameRetry(dir, old);
+      try {
+        renameRetry(extractDir, dir);
+      } catch (e) {
+        if (hadOld) { try { renameRetry(old, dir); } catch { /* để nguyên .old để cứu tay */ } }
+        throw e;
+      }
+      if (hadOld) moveToTrash(this.dataDir, old);
       this.cookieHashes.delete(id);
     } catch (e) {
       if (/unsupported state|unable to authenticate/i.test(e.message)) throw httpError(400, 'Không giải mã được gói dữ liệu: khoá đồng bộ không khớp');
       throw e;
     } finally {
       fs.rmSync(file, { force: true });
-      fs.rmSync(extractDir, { recursive: true, force: true });
+      fs.rmSync(extractDir, { recursive: true, force: true, maxRetries: 3 });
     }
   }
 }
 
-module.exports = { SyncClient, includePath };
+module.exports = { SyncClient, includePath, ID_RE };

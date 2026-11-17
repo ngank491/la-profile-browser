@@ -1,14 +1,14 @@
 {
   "name": "la-profile-browser",
   "productName": "LA Profile Browser",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Quản lý nhiều profile trình duyệt cách ly, proxy riêng, fingerprint nhất quán",
   "main": "electron/main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
     "server": "node src/cli.js",
-    "test": "node test/smoke.js && node test/sync.js",
+    "test": "node test/smoke.js && node test/sync.js && node test/fingerprint.js",
     "dist:win": "electron-builder --win zip --x64"
   },
   "license": "UNLICENSED",

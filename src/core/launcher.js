@@ -9,13 +9,26 @@ const { chromium } = require('playwright-core');
 const { startLocalProxy, lookupGeo, freePort } = require('./net');
 const { localeForCountry } = require('./fingerprint');
 const { httpError } = require('./store');
+const { moveToTrash } = require('./fsutil');
+
+const ID_RE = /^[a-f0-9]{12}$/;
 
 const INJECT_TEMPLATE = fs.readFileSync(path.join(__dirname, '..', 'inject', 'fingerprint.js'), 'utf8');
 
+// Script fingerprint kèm tên nguồn ngẫu nhiên (để script tự lọc khung stack của chính nó).
+function injectScript(fp) {
+  const src = require('crypto').randomBytes(6).toString('hex');
+  return `${INJECT_TEMPLATE.split('__LAPB_FP__').join(JSON.stringify({ ...fp, src }))}\n//# sourceURL=${src}\n`;
+}
+
 function findBrowser(custom) {
   if (custom) {
-    if (!fs.existsSync(custom)) throw httpError(400, `Không thấy trình duyệt tại: ${custom}`);
-    return custom;
+    const p = String(custom).trim().replace(/^"(.*)"$/, '$1'); // "Copy as path" của Windows có dấu ngoặc kép
+    let ok = false;
+    try { ok = fs.statSync(p).isFile(); } catch { ok = false; }
+    if (!ok) throw httpError(400, `Không thấy file trình duyệt tại: ${p}`);
+    if (process.platform === 'win32' && !/\.exe$/i.test(p)) throw httpError(400, 'Đường dẫn trình duyệt phải là file .exe (chrome.exe hoặc msedge.exe)');
+    return p;
   }
   const env = process.env;
   const candidates = process.platform === 'win32'
@@ -37,11 +50,13 @@ function findBrowser(custom) {
 
 function getJsonLocal(port, p) {
   return new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port, path: p }, (res) => {
+    const req = http.get({ host: '127.0.0.1', port, path: p }, (res) => {
       let b = '';
       res.on('data', (c) => { b += c; });
       res.on('end', () => { try { resolve(JSON.parse(b)); } catch (e) { reject(e); } });
-    }).on('error', reject);
+    });
+    req.setTimeout(3000, () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
   });
 }
 
@@ -63,7 +78,10 @@ class Launcher extends EventEmitter {
     this.starting = new Map(); // id -> Promise
   }
 
-  profileDir(id) { return path.join(this.dataDir, 'profiles', id); }
+  profileDir(id) {
+    if (!ID_RE.test(String(id))) throw httpError(400, 'id profile không hợp lệ');
+    return path.join(this.dataDir, 'profiles', id);
+  }
 
   status(id) { return this.running.get(id)?.info || null; }
   listRunning() { return [...this.running.values()].map((r) => r.info); }
@@ -177,42 +195,55 @@ class Launcher extends EventEmitter {
       throw httpError(500, `Không mở được trình duyệt: ${e.message.split('\n')[0]}`);
     }
 
-    await context.addInitScript({ content: INJECT_TEMPLATE.split('__LAPB_FP__').join(JSON.stringify({ ...fp, languages })) });
-
-    let importedCookies = 0;
-    if (syncInfo && this.sync) importedCookies = await this.sync.importCookiesIfRestored(id, context).catch(() => 0);
-
-    let wsEndpoint = null;
-    try { wsEndpoint = (await getJsonLocal(cdpPort, '/json/version')).webSocketDebuggerUrl; } catch { /* để null */ }
-
-    const info = {
-      id, name: profile.name, startedAt: new Date().toISOString(),
-      cdpPort, cdpUrl: `http://127.0.0.1:${cdpPort}`, wsEndpoint,
-      browser: path.basename(executablePath), browserVersion: context.browser()?.version() || null,
-      ip: geo?.ip || null, country: geo?.country || null, countryCode: geo?.countryCode || null,
-      timezone: timezoneId || 'system', locale: locale || 'system',
-      sync: syncInfo ? { ...syncInfo, importedCookies } : null,
-    };
-
-    // Đồng bộ: chụp cookie định kỳ (để mang sang máy khác) + heartbeat giữ khoá.
+    // Đăng ký bắt sự kiện đóng NGAY: người dùng tắt cửa sổ (hoặc Chrome crash) trong lúc đang khởi tạo
+    // thì không để lại profile "đang mở" ảo, proxy cục bộ và timer rò rỉ.
+    let closedEarly = false;
+    context.on('close', () => {
+      if (this.running.get(id)?.context === context) this._finish(id, context);
+      else closedEarly = true;
+    });
     const timers = [];
-    if (syncInfo && this.sync) {
-      const snap = () => context.cookies().then((c) => this.sync.snapshotCookies(id, c)).catch(() => {});
-      snap();
-      timers.push(setInterval(snap, 30 * 1000));
-      context.on('page', (pg) => pg.on('close', snap));
-      if (!syncInfo.offline) timers.push(setInterval(() => this.sync.heartbeat(id), 30 * 1000));
+    let info;
+    try {
+      await context.addInitScript({ content: injectScript({ ...fp, languages }) });
+
+      let importedCookies = 0;
+      if (syncInfo && this.sync) importedCookies = await this.sync.importCookiesIfRestored(id, context).catch(() => 0);
+
+      let wsEndpoint = null;
+      try { wsEndpoint = (await getJsonLocal(cdpPort, '/json/version')).webSocketDebuggerUrl; } catch { /* để null */ }
+
+      // Trang đầu: dùng tab có sẵn, mở URL khởi đầu nếu có (lỗi điều hướng không làm hỏng việc mở profile).
+      const page = context.pages()[0] || await context.newPage();
+      if (profile.startUrl && /^https?:\/\//i.test(profile.startUrl)) page.goto(profile.startUrl).catch(() => {});
+
+      info = {
+        id, name: profile.name, startedAt: new Date().toISOString(),
+        cdpPort, cdpUrl: `http://127.0.0.1:${cdpPort}`, wsEndpoint,
+        browser: path.basename(executablePath), browserVersion: context.browser()?.version() || null,
+        ip: geo?.ip || null, country: geo?.country || null, countryCode: geo?.countryCode || null,
+        timezone: timezoneId || 'system', locale: locale || 'system',
+        sync: syncInfo ? { ...syncInfo, importedCookies } : null,
+      };
+
+      // Đồng bộ: chụp cookie định kỳ (để mang sang máy khác) + heartbeat giữ khoá.
+      if (syncInfo && this.sync) {
+        const snap = () => context.cookies().then((c) => this.sync.snapshotCookies(id, c)).catch(() => {});
+        snap();
+        timers.push(setInterval(snap, 30 * 1000));
+        context.on('page', (pg) => pg.on('close', snap));
+        if (!syncInfo.offline) timers.push(setInterval(() => this.sync.heartbeat(id), 30 * 1000));
+      }
+      if (closedEarly) throw httpError(500, 'Trình duyệt đã đóng ngay sau khi mở');
+    } catch (e) {
+      timers.forEach(clearInterval);
+      await context.close().catch(() => {});
+      if (localProxy) await localProxy.close();
+      throw e.status ? e : httpError(500, `Không khởi tạo được trình duyệt: ${e.message.split('\n')[0]}`);
     }
+    // (đồng bộ, không có await xen giữa kiểm tra closedEarly và set => không lỡ sự kiện close)
     this.running.set(id, { context, localProxy, info, timers, synced: !!syncInfo });
     this.store.touchProfile(id);
-
-    // Người dùng tự tắt cửa sổ Chrome cũng đi qua đây.
-    context.on('close', () => this._finish(id, context));
-
-    // Trang đầu: dùng tab có sẵn, mở URL khởi đầu nếu có (lỗi điều hướng không làm hỏng việc mở profile).
-    const page = context.pages()[0] || await context.newPage();
-    if (profile.startUrl) page.goto(profile.startUrl).catch(() => {});
-
     this.emit('change', { id, running: true });
     return info;
   }
@@ -229,6 +260,10 @@ class Launcher extends EventEmitter {
   }
 
   async stop(id) {
+    // Đang mở dở: chờ mở xong rồi đóng (nếu mở lỗi thì coi như đã đóng).
+    if (this.starting.has(id)) {
+      try { await this.starting.get(id); } catch { return false; }
+    }
     const r = this.running.get(id);
     if (!r) return false;
     if (r.synced && this.sync) {
@@ -240,15 +275,17 @@ class Launcher extends EventEmitter {
   }
 
   async stopAll() {
-    await Promise.all([...this.running.keys()].map((id) => this.stop(id)));
+    const ids = new Set([...this.running.keys(), ...this.starting.keys()]);
+    await Promise.all([...ids].map((id) => this.stop(id)));
   }
 
   isOpen(id) { return this.running.has(id) || this.starting.has(id); }
   isBusy(id) { return this.running.has(id) || this.starting.has(id) || !!(this.sync && this.sync.isSyncing(id)); }
 
+  // Xoá mềm: chuyển vào thùng rác (dọn sau 7 ngày). Windows hay giữ file vài giây sau khi Chrome thoát.
   removeProfileData(id) {
-    fs.rmSync(this.profileDir(id), { recursive: true, force: true });
+    moveToTrash(this.dataDir, this.profileDir(id));
   }
 }
 
-module.exports = { Launcher, findBrowser };
+module.exports = { Launcher, findBrowser, injectScript };

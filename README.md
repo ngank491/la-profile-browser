@@ -9,14 +9,14 @@ Dùng để quản lý các tài khoản mạng xã hội và shop **của chín
 
 ## Chạy
 
-**Windows (desktop):** giải nén `LA-Profile-Browser-<ver>-win-x64.zip` rồi chạy `LA Profile Browser.exe`. Máy cần có Google Chrome (khuyên dùng vì có codec video H.264/AAC) hoặc Edge. Dữ liệu nằm ở `%APPDATA%\LA Profile Browser\`.
+**Windows (desktop):** giải nén `LA-Profile-Browser-<ver>-win-x64.zip` rồi chạy `LA Profile Browser.exe`. Máy cần có Google Chrome (khuyên dùng vì có codec video H.264/AAC) hoặc Edge. Dữ liệu nằm ở `%LOCALAPPDATA%\LA Profile Browser\` (từ bản 0.3.0; bản cũ ở `%APPDATA%` được tự chuyển sang). Profile bị xoá nằm trong `trash\` 7 ngày rồi mới xoá hẳn.
 
 **Chế độ server / phát triển (Node ≥ 20):**
 ```bash
 npm install
 node src/cli.js --data ./data            # http://127.0.0.1:47800/#token=...
 xvfb-run -a node src/cli.js --data ./data # trên server Linux không có màn hình
-npm test                                  # kiểm thử toàn luồng + đồng bộ 2 máy (headless)
+npm test                                  # 47 bước: toàn luồng + đồng bộ 2 máy + phép thử fingerprint (headless)
 npm run dist:win                          # đóng gói zip Windows -> dist/
 ```
 
@@ -35,6 +35,8 @@ npm run dist:win                          # đóng gói zip Windows -> dist/
 - **Bảo mật:** mật khẩu proxy được mã hoá AES-256-GCM bằng `secret.key`. API chỉ nghe trên `127.0.0.1` và cần token.
 
 ### Giới hạn đã biết
+
+- Cổng điều khiển CDP (cho script tự động hoá) và proxy cục bộ của từng profile chỉ nghe trên `127.0.0.1`, không có mật khẩu: tiến trình khác **trên cùng máy** có thể dùng. Không nên chạy app trên máy dùng chung nhiều người (RDP nhiều tài khoản).
 
 - Fingerprint được sửa bằng JavaScript chèn vào trang, nên kỹ thuật kiểm tra sâu vẫn có thể phát hiện sửa đổi. Web Worker và CSS media query vẫn thấy giá trị thật. Muốn kín hơn phải dùng bản Chromium vá ở mức C++.
 - Antidetect **không** đảm bảo tài khoản không bị khoá. Vẫn phải tuân thủ chính sách của từng nền tảng.
@@ -62,8 +64,12 @@ node src/hub/cli.js --data /var/lib/lapb-hub --host 0.0.0.0 --port 8094
 - **Khoá:** mỗi profile chỉ mở trên một máy. Máy giữ khoá gửi heartbeat mỗi 30 giây; không có heartbeat 2 phút thì khoá hết hạn. Nếu máy kia treo, có thể **mở cưỡng bức**.
 - **Mất kết nối hub:** có thể mở offline. Nếu trong lúc đó máy khác cũng dùng profile, app báo **xung đột** để chọn lấy bản trên hub hoặc giữ bản máy này.
 
+- **Lệnh xoá cũng được mã hoá và ký:** người chỉ có token hub (hoặc chính hub) không thể giả lệnh xoá profile. Profile bị xoá được giữ trong thùng rác 7 ngày trên máy và 30 ngày trên hub.
+- **Thứ tự sửa đổi** dùng đồng hồ logic (hybrid logical clock), không phụ thuộc giờ máy bị lệch.
+- Token hub đi qua HTTP thường trong LAN (dữ liệu thì luôn mã hoá). Muốn dùng hub qua internet thì phải đặt sau HTTPS.
+
 **Không đồng bộ được:**
-- Mật khẩu đã lưu trong Chrome (khoá theo máy) — nên dùng trình quản lý mật khẩu riêng.
+- Mật khẩu đã lưu trong Chrome (khoá theo máy) — vẫn được **giữ nguyên trên từng máy** khi khôi phục bản từ máy khác, nhưng không mang sang máy khác. Nên dùng trình quản lý mật khẩu riêng.
 - Một số cài đặt extension có thể bị Chrome đặt lại khi sang máy khác (Secure Preferences gắn với máy).
 
 ## API tự động hoá

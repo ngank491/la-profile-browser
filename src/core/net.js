@@ -99,9 +99,12 @@ function parseProxyLines(text, defaultType = 'http') {
     try {
       if (line.includes('://')) {
         const u = new URL(line);
+        const type = u.protocol.replace(':', '').replace(/^socks$/, 'socks5').replace(/^socks5h$/, 'socks5');
+        // URL bỏ cổng mặc định (http:80, https:443) => tự điền lại
+        const port = Number(u.port) || ({ http: 80, https: 443, socks5: 1080, socks4: 1080 }[type] || 0);
         out.push({
-          type: u.protocol.replace(':', '').replace(/^socks$/, 'socks5').replace(/^socks5h$/, 'socks5'),
-          host: u.hostname.replace(/^\[|\]$/g, ''), port: Number(u.port),
+          type,
+          host: u.hostname.replace(/^\[|\]$/g, ''), port,
           username: decodeURIComponent(u.username), password: decodeURIComponent(u.password),
         });
       } else {

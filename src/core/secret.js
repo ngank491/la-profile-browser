@@ -25,7 +25,9 @@ function encrypt(key, text) {
 function decrypt(key, blob) {
   if (!blob.startsWith('v1:')) throw new Error('Định dạng mã hoá không hỗ trợ');
   const buf = Buffer.from(blob.slice(3), 'base64');
-  const d = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(0, 12));
+  if (buf.length < 12 + 16) throw new Error('Dữ liệu mã hoá bị cắt cụt');
+  // authTagLength cố định 16 byte: không chấp nhận tag bị cắt ngắn (dễ giả mạo hơn)
+  const d = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(0, 12), { authTagLength: 16 });
   d.setAuthTag(buf.subarray(12, 28));
   return Buffer.concat([d.update(buf.subarray(28)), d.final()]).toString('utf8');
 }

@@ -215,18 +215,71 @@ async function inPage(info, url, fn) {
     assert.ok(stA.conflict, 'A phải bị đánh dấu xung đột');
     assert.strictEqual(B.core.store.getSyncState(P.id).version, 5);
   });
+  await step('Khôi phục bản từ máy khác vẫn giữ mật khẩu đã lưu (Login Data + Local State) của máy này', async () => {
+    const dirA = path.join(A.dataDir, 'profiles', P.id);
+    fs.mkdirSync(path.join(dirA, 'Default'), { recursive: true });
+    fs.writeFileSync(path.join(dirA, 'Default', 'Login Data'), 'mat-khau-may-A');
+    fs.writeFileSync(path.join(dirA, 'Local State'), '{"os_crypt":"khoa-may-A"}');
+    await A.call('POST', `/profiles/${P.id}/sync/resolve`, { use: 'remote' }); // tải bản v5 của B về
+    assert.strictEqual(fs.readFileSync(path.join(dirA, 'Default', 'Login Data'), 'utf8'), 'mat-khau-may-A');
+    assert.strictEqual(fs.readFileSync(path.join(dirA, 'Local State'), 'utf8'), '{"os_crypt":"khoa-may-A"}');
+    assert.strictEqual(A.core.store.getSyncState(P.id).version, 5);
+  });
+  await step('Đang mở đã đánh dấu "chưa đồng bộ" (máy tắt đột ngột không bị ghi đè mất phiên)', async () => {
+    await B.call('POST', `/profiles/${P.id}/start`);
+    assert.strictEqual(B.core.store.getSyncState(P.id).dirty, true);
+    await B.call('POST', `/profiles/${P.id}/stop`);
+    await B.waitIdle(P.id);
+    const st = B.core.store.getSyncState(P.id);
+    assert.strictEqual(st.dirty, false);
+    assert.strictEqual(st.version, 6);
+  });
+  await step('Mất phản hồi khi tải lên: nhận ra gói đã lên hub, không báo xung đột giả', async () => {
+    const hubState = await (await fetch(`${hubUrl}/hub/v1/profiles/${P.id}/state`, { headers: { Authorization: `Bearer ${hubToken}` } })).json();
+    B.core.store.setSyncState(P.id, { version: hubState.version - 1, pendingSha: hubState.sha256, dirty: true });
+    const info = await B.call('POST', `/profiles/${P.id}/start`);
+    assert.strictEqual(info.sync.restored, false);
+    assert.strictEqual(B.core.store.getSyncState(P.id).version, hubState.version);
+    await B.call('POST', `/profiles/${P.id}/stop`);
+    await B.waitIdle(P.id);
+    assert.strictEqual(B.core.store.getSyncState(P.id).conflict, null);
+  });
+  await step('Hub thiếu file gói: trả lỗi 404, hub không sập', async () => {
+    const dir = path.join(hubDir, 'bundles', P.id);
+    const f = fs.readdirSync(dir).sort((a, b) => parseInt(b, 10) - parseInt(a, 10))[0];
+    fs.renameSync(path.join(dir, f), path.join(dir, f + '.hidden'));
+    const r = await fetch(`${hubUrl}/hub/v1/profiles/${P.id}/bundle`, { headers: { Authorization: `Bearer ${hubToken}` } });
+    assert.strictEqual(r.status, 404);
+    const ping = await fetch(`${hubUrl}/hub/v1/ping`, { headers: { Authorization: `Bearer ${hubToken}` } });
+    assert.strictEqual(ping.status, 200);
+    fs.renameSync(path.join(dir, f + '.hidden'), path.join(dir, f));
+  });
+  await step('Lệnh xoá giả mạo (chỉ có token hub, không có khoá đồng bộ) bị bỏ qua', async () => {
+    const Q = await B.call('POST', '/profiles', { name: 'Profile Q' });
+    await B.call('POST', '/sync/now');
+    await A.call('POST', '/sync/now');
+    assert.ok((await A.call('GET', '/profiles')).some((x) => x.id === Q.id));
+    fs.mkdirSync(path.join(A.dataDir, 'profiles', Q.id), { recursive: true });
+    const forged = [{ kind: 'profile', id: Q.id, updatedAt: '2999-01-01T00:00:00.000Z', deleted: true, blob: 'v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' }];
+    const r = await fetch(`${hubUrl}/hub/v1/catalog`, { method: 'POST', headers: { Authorization: `Bearer ${hubToken}`, 'content-type': 'application/json' }, body: JSON.stringify({ records: forged }) });
+    assert.strictEqual((await r.json()).applied, 1);
+    await A.call('POST', '/sync/now');
+    assert.ok((await A.call('GET', '/profiles')).some((x) => x.id === Q.id), 'profile bị xoá bởi lệnh giả');
+    assert.ok(fs.existsSync(path.join(A.dataDir, 'profiles', Q.id)), 'thư mục bị xoá bởi lệnh giả');
+    assert.ok(/không hợp lệ/.test((await A.call('GET', '/sync')).lastError || ''));
+  });
   await step('Sửa tên ở B => A nhận; xoá ở A => B mất profile + thư mục', async () => {
     await B.call('PUT', `/profiles/${P.id}`, { name: 'Shop chính (đổi tên)' });
     await B.call('POST', '/sync/now');
     await A.call('POST', '/sync/now');
     assert.strictEqual((await A.call('GET', `/profiles/${P.id}`)).name, 'Shop chính (đổi tên)');
-    await A.call('POST', `/profiles/${P.id}/sync/resolve`, { use: 'remote' });
     await A.call('DELETE', `/profiles/${P.id}`);
     await A.call('POST', '/sync/now');
     await B.call('POST', '/sync/now');
     assert.ok(!(await B.call('GET', '/profiles')).some((x) => x.id === P.id));
     assert.ok(!fs.existsSync(path.join(B.dataDir, 'profiles', P.id)));
-    assert.ok(!fs.existsSync(path.join(hubDir, 'bundles', P.id)), 'hub phải xoá gói');
+    assert.ok(fs.readdirSync(path.join(B.dataDir, 'trash')).some((n) => n.startsWith(P.id)), 'thư mục phải nằm trong thùng rác (xoá mềm)');
+    assert.ok(fs.existsSync(path.join(hubDir, 'bundles', P.id)), 'hub giữ gói thêm 30 ngày phòng khôi phục');
   });
 
   for (const d of [A, B]) { await d.core.launcher.stopAll(); await d.core.sync.drain(); d.core.sync.stop(); d.srv.close(); }
