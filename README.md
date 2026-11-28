@@ -25,7 +25,7 @@ npm run dist:win                          # đóng gói zip Windows -> dist/
 - **Cách ly:** mỗi profile là một thư mục `user-data-dir` riêng (`profiles/<id>/`). App mở Chrome thật bằng Playwright `launchPersistentContext`, nhưng **không** dùng bộ tham số mặc định của Playwright (bộ đó tắt extension, tắt sync, chặn popup… khiến Chrome khác trình duyệt thường).
 - **Proxy:** HTTP/HTTPS/SOCKS4/SOCKS5, có hoặc không mật khẩu.
   - Mỗi profile đang mở có một proxy cục bộ `127.0.0.1` chuyển tiếp sang proxy thật, vì Chromium không hỗ trợ SOCKS5 có mật khẩu.
-  - Trước khi mở, app tra IP đi ra (qua ip-api.com) rồi đặt múi giờ, ngôn ngữ và vị trí khớp với IP đó.
+  - Trước khi mở, app tra IP đi ra rồi đặt múi giờ, ngôn ngữ và vị trí khớp với IP đó. Thử lần lượt ip-api.com → ipwho.is → geojs.io; hai dịch vụ sau có IPv6 nên proxy chỉ ra được IPv6 (vd proxy sinh từ dải IPv6 bằng ProxyV6 MMO) vẫn dùng được.
   - Proxy hỏng thì app báo lỗi và **không mở**, để không lộ IP thật.
 - **Fingerprint:** sinh một lần khi tạo profile và giữ cố định. Nguyên tắc là *nhất quán hơn ngẫu nhiên*.
   - Giữ nguyên hệ điều hành, user-agent, Client Hints, GPU và font thật của máy.

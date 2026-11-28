@@ -5,6 +5,8 @@
 // thoại đăng nhập. Vì vậy mỗi profile đang mở có một proxy HTTP cục bộ (127.0.0.1,
 // không mật khẩu) chuyển tiếp sang proxy thật (http/https/socks4/socks5 có mật khẩu).
 const http = require('http');
+const https = require('https');
+const tls = require('tls');
 const net = require('net');
 const ProxyChain = require('proxy-chain');
 
@@ -35,14 +37,37 @@ async function startLocalProxy(proxy) {
   };
 }
 
-// GET JSON qua HTTP, tuỳ chọn qua proxy HTTP cục bộ (gửi absolute URL tới proxy).
-function getJson(url, { proxyPort = null, timeoutMs = 12000 } = {}) {
+// Mở đường hầm CONNECT qua proxy HTTP cục bộ (để gọi được dịch vụ HTTPS qua proxy).
+function tunnel(proxyPort, host, port, timeoutMs) {
   return new Promise((resolve, reject) => {
-    const u = new URL(url);
-    const opts = proxyPort
-      ? { host: '127.0.0.1', port: proxyPort, path: url, headers: { Host: u.host } }
-      : { host: u.hostname, port: u.port || 80, path: u.pathname + u.search };
-    const req = http.get(opts, (res) => {
+    const req = http.request({ host: '127.0.0.1', port: proxyPort, method: 'CONNECT', path: `${host}:${port}`, headers: { Host: `${host}:${port}` } });
+    req.setTimeout(timeoutMs, () => req.destroy(Object.assign(new Error('Hết thời gian chờ khi kiểm tra IP'), { code: 'GEO_TIMEOUT' })));
+    req.on('connect', (res, socket) => {
+      req.setTimeout(0);
+      if (res.statusCode === 200) return resolve(socket);
+      socket.destroy();
+      reject(new Error(`HTTP ${res.statusCode} khi kiểm tra IP (proxy có thể sai hoặc không hoạt động)`));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+// GET JSON qua HTTP/HTTPS, tuỳ chọn qua proxy HTTP cục bộ (HTTP: gửi absolute URL; HTTPS: CONNECT).
+async function getJson(url, { proxyPort = null, timeoutMs = 12000 } = {}) {
+  const u = new URL(url);
+  const secure = u.protocol === 'https:';
+  const port = Number(u.port) || (secure ? 443 : 80);
+  const opts = { host: u.hostname, port, path: u.pathname + u.search, headers: { Host: u.host, 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' } };
+  if (proxyPort && secure) {
+    const socket = await tunnel(proxyPort, u.hostname, port, timeoutMs);
+    opts.createConnection = () => tls.connect({ socket, servername: u.hostname });
+    opts.agent = false;
+  } else if (proxyPort) {
+    Object.assign(opts, { host: '127.0.0.1', port: proxyPort, path: url });
+  }
+  return new Promise((resolve, reject) => {
+    const req = (secure ? https : http).get(opts, (res) => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (c) => { body += c; if (body.length > 1e6) req.destroy(new Error('Phản hồi quá lớn')); });
@@ -51,20 +76,56 @@ function getJson(url, { proxyPort = null, timeoutMs = 12000 } = {}) {
         try { resolve(JSON.parse(body)); } catch { reject(new Error('Phản hồi kiểm tra IP không phải JSON')); }
       });
     });
-    req.setTimeout(timeoutMs, () => req.destroy(new Error('Hết thời gian chờ khi kiểm tra IP')));
+    req.setTimeout(timeoutMs, () => req.destroy(Object.assign(new Error('Hết thời gian chờ khi kiểm tra IP'), { code: 'GEO_TIMEOUT' })));
     req.on('error', reject);
   });
 }
 
-// Tra IP công khai + quốc gia + múi giờ + toạ độ (ip-api.com, miễn phí, 45 lượt/phút).
-async function lookupGeo(proxyPort = null) {
+const num = (v) => (v === undefined || v === null || v === '' || Number.isNaN(Number(v)) ? undefined : Number(v));
+
+// Các dịch vụ tra IP, thử lần lượt. ip-api.com chỉ có IPv4 => proxy chỉ ra được IPv6
+// (vd proxy sinh từ dải IPv6 như ProxyV6) sẽ báo lỗi ở đó và chuyển sang dịch vụ có IPv6.
+const GEO_PROVIDERS = [
+  {
+    name: 'ip-api.com',
+    url: 'http://ip-api.com/json/?fields=status,message,country,countryCode,timezone,lat,lon,query',
+    parse: (j) => {
+      if (j.status !== 'success') throw new Error(j.message || 'lỗi không rõ');
+      return { ip: j.query, country: j.country, countryCode: j.countryCode, timezone: j.timezone, lat: j.lat, lon: j.lon };
+    },
+  },
+  {
+    name: 'ipwho.is',
+    url: 'http://ipwho.is/',
+    parse: (j) => {
+      if (j.success !== true) throw new Error(j.message || 'lỗi không rõ');
+      return { ip: j.ip, country: j.country, countryCode: j.country_code, timezone: j.timezone && j.timezone.id, lat: num(j.latitude), lon: num(j.longitude) };
+    },
+  },
+  {
+    name: 'geojs.io',
+    url: 'https://get.geojs.io/v1/ip/geo.json',
+    parse: (j) => ({ ip: j.ip, country: j.country, countryCode: j.country_code, timezone: j.timezone, lat: num(j.latitude), lon: num(j.longitude) }),
+  },
+];
+
+// Tra IP công khai + quốc gia + múi giờ + toạ độ. Dịch vụ đầu lỗi thì thử dịch vụ sau;
+// hết thời gian chờ thì dừng luôn (proxy chết/quá chậm, thử tiếp chỉ làm người dùng chờ thêm).
+async function lookupGeo(proxyPort = null, { providers = GEO_PROVIDERS, timeoutMs = 12000 } = {}) {
   const started = Date.now();
-  const j = await getJson('http://ip-api.com/json/?fields=status,message,country,countryCode,timezone,lat,lon,query', { proxyPort });
-  if (j.status !== 'success') throw new Error(`Không tra được IP: ${j.message || 'lỗi không rõ'}`);
-  return {
-    ip: j.query, country: j.country, countryCode: j.countryCode, timezone: j.timezone,
-    lat: j.lat, lon: j.lon, ms: Date.now() - started,
-  };
+  const errors = [];
+  for (const p of providers) {
+    try {
+      const r = p.parse(await getJson(p.url, { proxyPort, timeoutMs }));
+      if (!r.ip || !r.countryCode) throw new Error('thiếu IP/quốc gia trong phản hồi');
+      if (!r.timezone) r.timezone = undefined;
+      return { ...r, source: p.name, ms: Date.now() - started };
+    } catch (e) {
+      errors.push(`${p.name}: ${e.message}`);
+      if (e.code === 'GEO_TIMEOUT') break;
+    }
+  }
+  throw new Error(`Không tra được IP — ${errors.join('; ')}`);
 }
 
 async function checkProxy(proxy) {
@@ -118,4 +179,4 @@ function parseProxyLines(text, defaultType = 'http') {
   return { proxies: out, errors };
 }
 
-module.exports = { startLocalProxy, lookupGeo, checkProxy, freePort, parseProxyLines, upstreamUrl };
+module.exports = { startLocalProxy, lookupGeo, getJson, GEO_PROVIDERS, checkProxy, freePort, parseProxyLines, upstreamUrl };
