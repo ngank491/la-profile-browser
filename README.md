@@ -94,9 +94,17 @@ Hub là một service nhỏ chạy trên server (hiện tại là CT `192.168.1.
 node src/hub/cli.js --data /var/lib/lapb-hub --host 0.0.0.0 --port 8094
 ```
 
+**Trang quản trị hub:** mở `http://192.168.1.8:8094` (tự chuyển sang `/admin`; trong LA có nút *Trang quản trị hub ↗*).
+- Lần đầu: nhập *mã thiết lập* rồi đặt mật khẩu quản trị. Mã nằm trong file `/var/lib/lapb-hub/admin-setup-code` trên máy chủ (`pct exec 103 -- cat /var/lib/lapb-hub/admin-setup-code` trên Proxmox).
+- Xem các máy đã kết nối (tên máy, phiên bản LA, IP, token đang dùng, số profile đang mở, trực tuyến hay không).
+- Tạo **token riêng cho từng máy** và thu hồi khi mất máy / nghỉ việc. Hub chỉ lưu mã băm SHA-256, token chỉ hiện một lần lúc tạo. Token gốc (file `hub-token`) vẫn dùng được và cũng thu hồi được.
+- Xem profile trên hub (chỉ mã profile, dung lượng, phiên bản — tên đã mã hoá) và **gỡ khoá** profile đang bị máy hỏng giữ.
+- Quên mật khẩu: tạo file `/var/lib/lapb-hub/reset-admin` (chủ sở hữu `lapbhub`) rồi `systemctl restart lapb-hub` => có mã thiết lập mới; token và dữ liệu giữ nguyên.
+- Chống dò mật khẩu: sai 5 lần thì khoá 15 phút. Phiên đăng nhập là cookie HttpOnly, SameSite=Strict, hết hạn sau 12 giờ không dùng. Trang chạy HTTP thường trong LAN.
+
 **Cài đặt trên các máy:**
 1. Máy đầu tiên: vào tab *Cài đặt & API* → *Đồng bộ nhiều máy*. Nhập địa chỉ hub và token, bấm **Lưu**, rồi **Tạo khoá mới**, rồi **Bật đồng bộ**.
-2. Máy tiếp theo: trên máy đầu tiên bấm **Hiện mã của máy này**, gửi mã đó (`lapb1.…`) qua kênh riêng tư. Máy mới dán mã vào ô *Dán mã kết nối* rồi bấm **Kết nối**.
+2. Máy tiếp theo: trên máy đầu tiên bấm **Hiện mã của máy này**, gửi mã đó (`lapb1.…`) qua kênh riêng tư. Máy mới dán mã vào ô *Dán mã kết nối* rồi bấm **Kết nối**. Muốn máy mới có token riêng: tạo token trên trang quản trị, dán vào ô *Token của hub* trước khi bấm **Kết nối** (từ 0.5.2).
 
 **Cách hoạt động:**
 - **Mã hoá đầu-cuối:** profile, proxy (kèm mật khẩu) và gói dữ liệu profile đều được mã hoá AES-256-GCM bằng *khoá đồng bộ* trên máy trước khi gửi đi. Hub chỉ biết id, phiên bản và máy nào đang giữ khoá. Ai có mã kết nối là đọc được dữ liệu, nên phải giữ kín mã này.

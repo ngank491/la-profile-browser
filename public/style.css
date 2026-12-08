@@ -37,6 +37,7 @@ input, select, textarea { font: inherit; color: var(--text); background: var(--p
 input:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb, var(--accent) 40%, transparent); border-color: var(--accent); }
 textarea { width: 100%; resize: vertical; }
 
+a.btn { text-decoration: none; display: inline-block; }
 .btn { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 7px 13px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
 .btn:hover { border-color: var(--muted); }
 .btn:disabled { opacity: .5; cursor: default; }

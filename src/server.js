@@ -229,7 +229,7 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
   }));
   app.get('/api/sync/connect-code', wrap(() => ({ code: sync.connectCode() })));
   app.post('/api/sync/connect-code', wrap(async (req) => {
-    sync.useConnectCode(req.body.code);
+    sync.useConnectCode(req.body.code, req.body.token);
     await sync.syncCatalog();
     return sync.publicConfig();
   }));

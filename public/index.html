@@ -136,10 +136,12 @@
             <button class="btn" id="btn-sync-genkey">Tạo khoá mới</button>
             <button class="btn" id="btn-sync-toggle">Bật đồng bộ</button>
             <button class="btn" id="btn-sync-now">Đồng bộ ngay</button>
+            <a class="btn" id="sync-admin-link" target="_blank" rel="noopener" hidden>Trang quản trị hub ↗</a>
           </div>
           <details class="sub-details">
             <summary>Thêm máy khác (mã kết nối)</summary>
             <p class="muted">Máy đã đồng bộ: bấm <b>Hiện mã</b> rồi gửi mã cho máy mới qua kênh riêng tư (mã chứa token và khoá đồng bộ, ai có mã là đọc được dữ liệu). Máy mới: dán mã vào ô bên dưới.</p>
+            <p class="muted">Muốn máy mới có <b>token riêng</b> (để thu hồi riêng từng máy): tạo token trên trang quản trị hub, dán vào ô <i>Token của hub</i> ở trên rồi mới bấm <b>Kết nối bằng mã này</b>.</p>
             <div class="row wrap"><button class="btn small" id="btn-sync-showcode">Hiện mã của máy này</button><button class="btn small" id="btn-sync-copycode" hidden>Chép mã</button></div>
             <textarea id="sync-code-out" rows="2" readonly hidden spellcheck="false"></textarea>
             <label class="block">Dán mã kết nối từ máy khác <textarea id="sync-code-in" rows="2" spellcheck="false" placeholder="lapb1.…"></textarea></label>

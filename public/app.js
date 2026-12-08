@@ -778,6 +778,8 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
     renderSyncPill();
     const c = syncCfg;
     if (document.activeElement !== $('#sync-url')) $('#sync-url').value = c.url;
+    const adm = $('#sync-admin-link');
+    if (adm) { adm.hidden = !c.url; if (c.url) adm.href = `${c.url}/admin`; }
     $('#sync-token').placeholder = c.hasToken ? 'Đã lưu (để trống = giữ nguyên)' : '';
     if (document.activeElement !== $('#sync-device')) $('#sync-device').value = c.deviceName;
     $('#sync-key-state').value = c.hasKey ? 'Đã có khoá trên máy này' : 'Chưa có — tạo mới (máy đầu tiên) hoặc dán mã kết nối';
@@ -830,7 +832,12 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
     const code = $('#sync-code-in').value.trim();
     if (!code) return;
     if (syncCfg && syncCfg.hasKey && !confirm('Máy này đã có cấu hình đồng bộ. Thay bằng mã mới?')) return;
-    syncAction(async () => { const r = await api('POST', '/sync/connect-code', { code }); $('#sync-code-in').value = ''; return r; }, 'Đã kết nối và tải danh sách profile từ hub');
+    const token = $('#sync-token').value.trim();
+    syncAction(async () => {
+      const r = await api('POST', '/sync/connect-code', { code, token: token || undefined });
+      $('#sync-code-in').value = ''; $('#sync-token').value = '';
+      return r;
+    }, token ? 'Đã kết nối bằng token riêng của máy này' : 'Đã kết nối và tải danh sách profile từ hub');
   });
 
   $('#btn-stop-all').addEventListener('click', async () => {

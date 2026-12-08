@@ -63,6 +63,7 @@ function hashStream(hash) {
 }
 
 const CONNECT_PREFIX = 'lapb1.';
+const APP_VERSION = (() => { try { return require('../../package.json').version; } catch { return ''; } })();
 const ID_RE = /^[a-f0-9]{12}$/;
 // File gắn với máy: không có trong gói (không dùng được ở máy khác) và phải GIỮ LẠI khi khôi phục bản từ máy khác.
 // Local State chứa khoá giải mã Login Data trên Windows nên phải đi cùng.
@@ -153,13 +154,15 @@ class SyncClient extends EventEmitter {
     if (!c.url || !c.tokenEnc || !c.keyEnc) throw httpError(400, 'Chưa cấu hình đủ hub và khoá');
     return CONNECT_PREFIX + Buffer.from(JSON.stringify({ u: c.url, t: this.token(), k: this.keyB64() })).toString('base64url');
   }
-  useConnectCode(code) {
+  // token: token riêng của máy này (tạo trên trang quản trị hub) thay cho token có trong mã
+  useConnectCode(code, token) {
     const s = String(code || '').trim();
     if (!s.startsWith(CONNECT_PREFIX)) throw httpError(400, 'Mã kết nối không đúng định dạng');
     let j;
     try { j = JSON.parse(Buffer.from(s.slice(CONNECT_PREFIX.length), 'base64url').toString('utf8')); } catch { throw httpError(400, 'Mã kết nối hỏng'); }
     if (!j || typeof j.u !== 'string' || typeof j.t !== 'string' || typeof j.k !== 'string') throw httpError(400, 'Mã kết nối hỏng');
-    return this.configure({ url: j.u, token: j.t, key: j.k, enabled: true });
+    const own = typeof token === 'string' ? token.trim() : '';
+    return this.configure({ url: j.u, token: own || j.t, key: j.k, enabled: true });
   }
   publicConfig() {
     const c = this.cfg;
@@ -184,7 +187,13 @@ class SyncClient extends EventEmitter {
     try {
       res = await fetch(`${c.url}/hub/v1${p}`, {
         method,
-        headers: { Authorization: `Bearer ${this.token()}`, ...(json ? { 'content-type': 'application/json' } : {}), ...headers },
+        headers: {
+          Authorization: `Bearer ${this.token()}`,
+          // cho trang quản trị hub biết máy nào đang kết nối (tên có dấu => mã hoá URL)
+          'x-lapb-device-id': c.deviceId || '', 'x-lapb-device-name': encodeURIComponent(c.deviceName || os.hostname()),
+          'x-lapb-version': APP_VERSION, 'x-lapb-platform': process.platform,
+          ...(json ? { 'content-type': 'application/json' } : {}), ...headers,
+        },
         body: json ? JSON.stringify(json) : body,
         duplex: body ? 'half' : undefined,
         signal: AbortSignal.timeout(long ? 60 * 60 * 1000 : 15000),
@@ -197,7 +206,7 @@ class SyncClient extends EventEmitter {
     if (raw && res.ok) return res;
     const j = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const e = httpError(res.status === 401 ? 502 : res.status, res.status === 401 ? 'Hub từ chối: sai token của hub' : (j.error || `Hub lỗi ${res.status}`));
+      const e = httpError(res.status === 401 ? 502 : res.status, res.status === 401 ? 'Hub từ chối: token sai hoặc đã bị thu hồi trên trang quản trị hub' : (j.error || `Hub lỗi ${res.status}`));
       e.hubStatus = res.status;
       e.hub = j;
       throw e;

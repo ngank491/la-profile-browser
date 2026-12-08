@@ -11,6 +11,8 @@ const path = require('path');
 const crypto = require('crypto');
 const { pipeline } = require('stream');
 const express = require('express');
+const { HubAccess } = require('./access');
+const { mountAdmin } = require('./admin');
 
 const LOCK_TTL_MS = 120 * 1000; // không có heartbeat trong 2 phút => khoá hết hạn
 const KEEP_VERSIONS = 2;
@@ -38,13 +40,13 @@ class HubState {
       try {
         const s = JSON.parse(fs.readFileSync(f, 'utf8'));
         if (f !== this.file) console.error(`[hub] state.json hỏng, đã khôi phục từ ${f}`);
-        return { rev: 0, records: {}, bundles: {}, locks: {}, ...s };
+        return { rev: 0, records: {}, bundles: {}, locks: {}, tokens: {}, devices: {}, admin: null, ...s };
       } catch (e) {
         console.error(`[hub] không đọc được ${f}: ${e.message}`);
       }
     }
     if (fs.existsSync(this.file)) throw new Error('state.json và bản .bak đều hỏng — dừng để không ghi đè dữ liệu');
-    return { rev: 0, records: {}, bundles: {}, locks: {} };
+    return { rev: 0, records: {}, bundles: {}, locks: {}, tokens: {}, devices: {}, admin: null };
   }
   save() {
     const tmp = this.file + '.tmp';
@@ -92,20 +94,22 @@ function createHubApp({ dataDir, token }) {
   const gcTimer = setInterval(() => { try { st.gc(); } catch (e) { console.error('[hub] gc', e.message); } }, 6 * 3600 * 1000);
   gcTimer.unref();
 
+  const access = new HubAccess(st, token);
   const app = express();
   app.disable('x-powered-by');
+  mountAdmin(app, { st, access, dataDir });
 
   app.use('/hub', (req, res, next) => {
     const h = req.get('authorization') || '';
-    const given = Buffer.from(h.startsWith('Bearer ') ? h.slice(7) : '');
-    const want = Buffer.from(token);
-    if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) {
-      return res.status(401).json({ error: 'Sai token của hub' });
-    }
+    const tokenId = access.authenticate(h.startsWith('Bearer ') ? h.slice(7) : '');
+    if (!tokenId) return res.status(401).json({ error: 'Sai token của hub (hoặc token đã bị thu hồi)' });
+    req.tokenId = tokenId;
     next();
   });
 
   const json = express.json({ limit: '20mb' });
+  // ghi nhận máy: header x-lapb-device-* (LA >= 0.5.2); máy cũ chỉ được nhận ra qua lệnh khoá profile
+  app.use('/hub', (req, res, next) => { access.seen(req.tokenId, req); next(); });
   const fail = (res, status, error, extra = {}) => res.status(status).json({ error, ...extra });
   const checkId = (req, res, next) => (ID_RE.test(req.params.id) ? next() : fail(res, 400, 'id không hợp lệ'));
 
@@ -152,6 +156,7 @@ function createHubApp({ dataDir, token }) {
   app.post('/hub/v1/profiles/:id/lock', checkId, json, (req, res) => {
     const { deviceId, deviceName, force } = req.body || {};
     if (!deviceId) return fail(res, 400, 'Thiếu deviceId');
+    if (!req.get('x-lapb-device-id')) access.seen(req.tokenId, req, { id: String(deviceId), name: deviceName });
     const id = req.params.id;
     const rec = st.s.records[`profile:${id}`];
     // chỉ là gợi ý cho máy khách (hub không xác thực được lệnh xoá); máy khách tự kiểm tra catalog
@@ -264,7 +269,7 @@ function createHubApp({ dataDir, token }) {
     console.error('[hub]', req.method, req.path, err.message);
     if (!res.headersSent) fail(res, err.status || 500, err.message);
   });
-  return { app, state: st };
+  return { app, state: st, access };
 }
 
 module.exports = { createHubApp, LOCK_TTL_MS, GC_DAYS };
