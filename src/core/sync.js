@@ -115,8 +115,9 @@ class SyncClient extends EventEmitter {
     const before = this.cfg;
     const next = {};
     if (patch.url !== undefined) {
-      const u = String(patch.url).trim().replace(/\/+$/, '');
-      if (u && !/^https?:\/\/[^\s/]+(:\d+)?$/.test(u)) throw httpError(400, 'Địa chỉ hub không hợp lệ (vd http://192.168.1.8:8094)');
+      let u = String(patch.url).trim().replace(/\/+$/, '').replace(/\/hub\/v1$/, '');
+      if (u && !/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = `http://${u}`; // gõ thiếu http:// (vd 192.168.1.8:8094)
+      if (u && !/^https?:\/\/[^\s/:]+(:\d+)?$/i.test(u)) throw httpError(400, 'Địa chỉ hub không hợp lệ (vd http://192.168.1.8:8094)');
       next.url = u;
     }
     if (patch.token !== undefined) {
@@ -177,6 +178,8 @@ class SyncClient extends EventEmitter {
   // ---------------- HTTP tới hub ----------------
   async req(method, p, { json, headers = {}, body, raw = false, long = false } = {}) {
     const c = this.cfg;
+    if (!c.url) throw httpError(400, 'Chưa lưu địa chỉ hub: nhập vào ô "Địa chỉ hub" (chữ mờ trong ô chỉ là ví dụ) rồi bấm Lưu');
+    if (!c.tokenEnc) throw httpError(400, 'Chưa lưu token của hub: dán token vào ô "Token của hub" rồi bấm Lưu');
     let res;
     try {
       res = await fetch(`${c.url}/hub/v1${p}`, {

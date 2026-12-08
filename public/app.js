@@ -797,13 +797,17 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
     loadProfiles().catch(() => {});
     loadProxies().catch(() => {});
   }
-  $('#btn-sync-save').addEventListener('click', () => syncAction(() => {
+  const saveSyncForm = () => {
     const body = { url: $('#sync-url').value, deviceName: $('#sync-device').value };
     if ($('#sync-token').value) body.token = $('#sync-token').value;
-    $('#sync-token').value = '';
-    return api('PUT', '/sync', body);
-  }, 'Đã lưu cấu hình đồng bộ'));
-  $('#btn-sync-test').addEventListener('click', () => syncAction(() => api('POST', '/sync/test'), (r) => `Kết nối hub tốt (${r.ms} ms)`));
+    return api('PUT', '/sync', body).then((r) => { $('#sync-token').value = ''; return r; });
+  };
+  $('#btn-sync-save').addEventListener('click', () => syncAction(saveSyncForm, 'Đã lưu cấu hình đồng bộ'));
+  // Kiểm tra đúng những gì đang nhập trên màn hình: lưu trước rồi mới thử.
+  $('#btn-sync-test').addEventListener('click', () => syncAction(async () => {
+    await saveSyncForm();
+    return api('POST', '/sync/test');
+  }, (r) => `Kết nối hub tốt (${r.ms} ms) — đã lưu địa chỉ và token`));
   $('#btn-sync-genkey').addEventListener('click', () => {
     const replace = !!(syncCfg && syncCfg.hasKey);
     if (replace && !confirm('Đổi khoá đồng bộ? Mọi máy khác phải nhập lại mã kết nối mới, và dữ liệu đang có trên hub (mã hoá bằng khoá cũ) sẽ không đọc được nữa. Chỉ làm khi chuyển sang hub mới.')) return;

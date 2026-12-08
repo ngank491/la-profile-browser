@@ -59,6 +59,17 @@ async function inPage(info, url, fn) {
   const B = await device(root, 'B');
   let P, proxy, code;
 
+  await step('Địa chỉ hub: ô trống báo rõ, thiếu http:// tự thêm, địa chỉ sai bị từ chối', async () => {
+    await assert.rejects(A.call('POST', '/sync/test'), (e) => e.status === 400 && /Chưa lưu địa chỉ hub/.test(e.message));
+    const bare = hubUrl.replace(/^http:\/\//, '');
+    const c1 = await A.call('PUT', '/sync', { url: ` ${bare}/hub/v1/ ` });
+    assert.strictEqual(c1.url, hubUrl);
+    await assert.rejects(A.call('POST', '/sync/test'), (e) => e.status === 400 && /token/.test(e.message));
+    for (const bad of ['http://a b:1', 'ftp://x:1', 'http://x:1/duong-dan']) {
+      await assert.rejects(A.call('PUT', '/sync', { url: bad }), (e) => e.status === 400, bad);
+    }
+    await A.call('PUT', '/sync', { url: '' });
+  });
   await step('Máy A: cấu hình hub, sinh khoá, bật đồng bộ', async () => {
     await assert.rejects(A.call('PUT', '/sync', { url: hubUrl, token: hubToken, enabled: true }), (e) => e.status === 400); // thiếu khoá
     await A.call('PUT', '/sync', { url: hubUrl, token: hubToken, deviceName: 'May-A' });
