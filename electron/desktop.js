@@ -64,6 +64,12 @@ if (!app.requestSingleInstanceLock()) {
       const installer = process.platform === 'win32' && app.isPackaged
         ? makeWindowsInstaller({ app, quit: () => app.quit(), workDir: path.join(dataDir, 'update') })
         : null;
+      // lõi ShardX: màn hình thật của máy (thay cho cách SDK gốc gọi PowerShell)
+      try {
+        const { screen } = require('electron');
+        const { width, height } = screen.getPrimaryDisplay().size;
+        require('../src/vendor/shardx-sdk/host').setHostScreenSize(width, height);
+      } catch { /* không có màn hình: để lõi dùng màn hình của mẫu */ }
       core = await createApp({ dataDir, version: app.getVersion(), installer });
       httpServer = await listen(core.app, { host: '127.0.0.1', port: DEFAULT_PORT });
     } catch (e) {

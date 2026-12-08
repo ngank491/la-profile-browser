@@ -72,6 +72,12 @@ function merge(base, patch = {}) {
     fp.noise = { canvas: !!patch.noise.canvas, audio: !!patch.noise.audio };
   }
   if (patch.webrtc !== undefined) fp.webrtc = patch.webrtc === 'default' ? 'default' : 'proxy_only';
+  // Lõi trình duyệt: 'chrome' (Chrome/Edge thật + chèn JS, mặc định) | 'shardx' (lõi ShardX, thử nghiệm).
+  // fp.shardx (mẫu + cấu hình cố định) do server dựng — không nhận từ người dùng.
+  if (patch.engine !== undefined) {
+    if (!['chrome', 'shardx'].includes(patch.engine)) throw badReq('Lõi trình duyệt chỉ nhận chrome hoặc shardx');
+    fp.engine = patch.engine;
+  }
   return fp;
 }
 

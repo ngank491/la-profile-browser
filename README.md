@@ -42,6 +42,26 @@ npm run dist:win                          # đóng gói zip Windows -> dist/
 - Antidetect **không** đảm bảo tài khoản không bị khoá. Vẫn phải tuân thủ chính sách của từng nền tảng.
 - Mỗi profile đang mở tốn khoảng 300–500 MB RAM.
 
+## Lõi ShardX (tuỳ chọn, bản thử từ 0.5.0)
+
+Mỗi profile chọn được lõi trình duyệt: **Chrome thường** (mặc định, như trên) hoặc **ShardX**.
+
+- **ShardX là gì:** bản Chromium 158 do nhóm ShardBrowser vá ở mức C++. Fingerprint (UA, Client Hints, GPU, màn hình, phần cứng, font, nhiễu canvas/WebGL/audio…) đặt bằng một file JSON lúc mở, nên Web Worker, iframe và CSS media query đều thấy cùng giá trị. LA chỉ dùng thư viện 220 mẫu thiết bị thật của họ và tự trộn phần cứng theo seed riêng của từng profile.
+- **Tải lõi:** tab **Cài đặt & API → Lõi ShardX → Tải** (khoảng 200 MB, chỉ Windows x64 và Linux x64; không có macOS).
+  - LA ghim sẵn **kích thước và mã SHA-256** của gói. Khi tải, nếu không khớp thì LA xoá file và không cài.
+  - LA không tự nhận bản lõi mới. Khi nhóm ShardX ra bản mới, LA phải ra bản mới (đã kiểm tra) thì mới đổi.
+  - Lõi nằm ở `<thư mục dữ liệu>/engines/`.
+- **Khác Chrome thường ở đâu:**
+  - LA **không gắn Playwright vào trang**. Lõi được chạy như người dùng tự mở. LA chỉ giữ một kết nối CDP cấp trình duyệt, để nhập/lưu cookie (đồng bộ) và đóng gọn.
+  - Không chèn JavaScript. Trang deviceandbrowserinfo.com chấm "human" (Chrome thường + LA bị chấm bot vì CDP gắn vào trang và giá trị Worker lệch).
+  - Có proxy thì tắt QUIC và cho WebRTC chỉ đi TCP, báo IP của proxy (proxy cục bộ của LA là HTTP, không chở được UDP).
+- **Lưu ý:**
+  - **Giấy phép:** lõi ShardX là phần mềm đóng mã, chỉ được dùng cho mục đích cá nhân, quản lý tài khoản của chính mình. Không được dùng trong sản phẩm/dịch vụ antidetect thương mại, dịch ngược hay phát hành lại. Phần SDK (MIT) LA dùng lại nằm ở `src/vendor/shardx-sdk/`.
+  - **Đổi lõi của một profile đã đăng nhập** có thể phải đăng nhập lại, vì cookie được mã hoá khác nhau giữa hai lõi.
+  - **Script tự động hoá** nối vào `cdpUrl` bằng `connectOverCDP` sẽ gắn CDP vào trang, nên trang kiểm tra lại thấy dấu hiệu tự động hoá như Chrome thường.
+  - Lõi không kèm Widevine: Netflix/Spotify… có thể không phát được.
+  - Máy không có GPU (VM, LXC) thì WebGL không chạy, trang kiểm tra sẽ báo lỗi WebGL.
+
 ## Cập nhật phần mềm
 
 Từ bản 0.4.0, app tự kiểm tra máy chủ cập nhật lúc khởi động và mỗi 6 giờ. Khi có bản mới, thanh trên cùng hiện nút **⬆ Có bản x.y.z**. Bấm **Cập nhật ngay** thì app sẽ:
@@ -103,7 +123,7 @@ Mọi request cần header `Authorization: Bearer <token>`. Token xem ở tab **
 | Method | Đường dẫn | Ghi chú |
 |---|---|---|
 | GET | `/api/profiles` | danh sách profile + trạng thái |
-| POST | `/api/profiles` | `{name, group, tags, notes, proxyId, startUrl, fingerprint?}` |
+| POST | `/api/profiles` | `{name, group, tags, notes, proxyId, startUrl, fingerprint?}`; lõi ShardX: `fingerprint: {engine: "shardx", shardxTemplate: "random:Windows" \| <id mẫu>}` |
 | POST | `/api/profiles/bulk` | `{prefix, count, group, proxyIds?}` (gán proxy xoay vòng) |
 | PUT / DELETE | `/api/profiles/:id` | |
 | POST | `/api/profiles/:id/start` | trả về `{wsEndpoint, cdpUrl, ip, timezone, locale, sync…}`; `?force=1` mở cưỡng bức, `?offline=1` mở không đồng bộ |
@@ -111,6 +131,7 @@ Mọi request cần header `Authorization: Bearer <token>`. Token xem ở tab **
 | GET / PUT | `/api/sync` | cấu hình đồng bộ; `POST /api/sync/now` đồng bộ ngay |
 | POST | `/api/profiles/:id/stop` | |
 | GET | `/api/running` | các profile đang mở |
+| GET | `/api/shardx` | trạng thái lõi ShardX; `POST /api/shardx/install` tải lõi; `GET /api/shardx/templates` danh sách mẫu |
 | GET / POST / PUT / DELETE | `/api/proxies[/:id]` | |
 | POST | `/api/proxies/import` | `{text, type}`, mỗi dòng một proxy |
 | POST | `/api/proxies/:id/check` | tra IP/quốc gia/múi giờ qua proxy |
@@ -122,4 +143,5 @@ Xem ví dụ đầy đủ ở `examples/automation.js` (Playwright `connectOverC
 1. ✅ MVP: profile, proxy, fingerprint, API, bản Windows.
 2. ✅ Sync hub: đồng bộ giữa nhiều máy, mã hoá đầu-cuối, khoá profile, xử lý xung đột.
 3. ✅ Nút cập nhật phần mềm (0.4.0).
-4. Chế độ server: chạy trên VM Linux (Xvfb + noVNC) để điều khiển từ xa.
+4. 🧪 Lõi ShardX tuỳ chọn (0.5.0, bản thử).
+5. Chế độ server: chạy trên VM Linux (Xvfb + noVNC) để điều khiển từ xa.

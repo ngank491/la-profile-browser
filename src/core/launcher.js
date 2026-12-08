@@ -10,6 +10,7 @@ const { startLocalProxy, lookupGeo, freePort } = require('./net');
 const { localeForCountry } = require('./fingerprint');
 const { httpError } = require('./store');
 const { moveToTrash } = require('./fsutil');
+const { ShardxSession } = require('./shardx-session');
 
 const ID_RE = /^[a-f0-9]{12}$/;
 
@@ -69,11 +70,12 @@ function acceptLanguageHeader(langs) {
 }
 
 class Launcher extends EventEmitter {
-  constructor({ store, dataDir, headless = false }) {
+  constructor({ store, dataDir, headless = false, shardx = null }) {
     super();
     this.store = store;
     this.dataDir = dataDir;
     this.headless = headless;
+    this.shardx = shardx; // lõi ShardX (tuỳ chọn cho từng profile)
     this.running = new Map(); // id -> { context, localProxy, info }
     this.starting = new Map(); // id -> Promise
   }
@@ -97,7 +99,11 @@ class Launcher extends EventEmitter {
   async _start(id, opts) {
     const profile = this.store.getProfile(id);
     if (!profile) throw httpError(404, 'Không tìm thấy profile');
-    const executablePath = findBrowser(this.store.getSetting('browserPath', ''));
+    const useShardx = profile.fingerprint?.engine === 'shardx';
+    if (useShardx && !(this.shardx && this.shardx.installed())) {
+      throw httpError(400, 'Profile dùng lõi ShardX nhưng máy này chưa tải lõi — vào Cài đặt & API → Lõi ShardX để tải.');
+    }
+    const executablePath = useShardx ? this.shardx.binaryPath() : findBrowser(this.store.getSetting('browserPath', ''));
 
     // Đồng bộ: lấy khoá trên hub + tải bản mới nhất nếu máy khác vừa dùng.
     const useSync = !!(this.sync && this.sync.enabled());
@@ -136,6 +142,10 @@ class Launcher extends EventEmitter {
     // Danh sách ngôn ngữ như Chrome thật: vi-VN → vi-VN, vi, en-US, en (header có trọng số q).
     const languages = locale ? languageList(locale) : null;
     const geolocation = fp.geolocation === 'auto' && geo ? { latitude: geo.lat, longitude: geo.lon, accuracy: 3000 } : undefined;
+
+    if (fp.engine === 'shardx') {
+      return this._launchShardx(id, profile, executablePath, syncInfo, { localProxy, geo, timezoneId, locale, geolocation });
+    }
 
     // 2) Tham số dòng lệnh.
     const cdpPort = await freePort();
@@ -220,7 +230,7 @@ class Launcher extends EventEmitter {
       info = {
         id, name: profile.name, startedAt: new Date().toISOString(),
         cdpPort, cdpUrl: `http://127.0.0.1:${cdpPort}`, wsEndpoint,
-        browser: path.basename(executablePath), browserVersion: context.browser()?.version() || null,
+        engine: 'chrome', browser: path.basename(executablePath), browserVersion: context.browser()?.version() || null,
         ip: geo?.ip || null, country: geo?.country || null, countryCode: geo?.countryCode || null,
         timezone: timezoneId || 'system', locale: locale || 'system',
         sync: syncInfo ? { ...syncInfo, importedCookies } : null,
@@ -243,6 +253,95 @@ class Launcher extends EventEmitter {
     }
     // (đồng bộ, không có await xen giữa kiểm tra closedEarly và set => không lỡ sự kiện close)
     this.running.set(id, { context, localProxy, info, timers, synced: !!syncInfo });
+    this.store.touchProfile(id);
+    this.emit('change', { id, running: true });
+    return info;
+  }
+
+  // Mở bằng lõi ShardX: lõi tự đổi fingerprint theo file fingerprint.json; không gắn Playwright vào trang.
+  async _launchShardx(id, profile, binary, syncInfo, { localProxy, geo, timezoneId, locale, geolocation }) {
+    const fp = profile.fingerprint;
+    let launch;
+    try {
+      // Không có múi giờ (không proxy, chọn "tự động"): dùng múi giờ máy như Chrome thường, không giữ múi giờ của mẫu.
+      const tz = timezoneId || Intl.DateTimeFormat().resolvedOptions().timeZone;
+      launch = this.shardx.launchConfig(fp.shardx, {
+        timezone: tz, locale,
+        geolocation: geolocation ? { latitude: geolocation.latitude, longitude: geolocation.longitude } : null,
+        noise: fp.noise,
+      });
+    } catch (e) {
+      if (localProxy) await localProxy.close();
+      throw e;
+    }
+    const cdpPort = await freePort();
+    const userDataDir = this.profileDir(id);
+    fs.mkdirSync(userDataDir, { recursive: true });
+    const fpFile = path.join(userDataDir, 'lapb-shardx-fingerprint.json');
+    fs.writeFileSync(fpFile, JSON.stringify(launch.config));
+    const args = [
+      `--fingerprint-profile=${fpFile}`,
+      `--user-data-dir=${userDataDir}`,
+      `--remote-debugging-port=${cdpPort}`, // cho LA (cấp trình duyệt) và script tự động hoá bên ngoài
+      '--remote-debugging-address=127.0.0.1',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--hide-crash-restore-bubble',
+    ];
+    // Proxy cục bộ của LA là HTTP => không chở được UDP: tắt QUIC, WebRTC chỉ qua TCP và báo IP proxy.
+    if (localProxy) args.push(`--proxy-server=${localProxy.url}`, '--disable-quic');
+    if (fp.webrtc !== 'default') {
+      args.push('--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--shardx-webrtc-policy=tcp_only');
+      if (geo?.ip) args.push(`--shardx-webrtc-public-ip=${geo.ip}`);
+    }
+    if (!launch.hasWebGPU && !launch.claimsLinuxDesktop) args.push('--disable-features=WebGPU');
+    if (process.platform === 'win32') args.push('--do-not-de-elevate');
+    if (process.platform === 'linux') args.push('--password-store=basic');
+    if (process.env.LAPB_NO_SANDBOX === '1') args.push('--no-sandbox');
+    if (this.headless) args.push('--headless=new');
+
+    let session;
+    try {
+      session = await ShardxSession.launch({ binary, args, cdpPort });
+    } catch (e) {
+      if (localProxy) await localProxy.close();
+      throw httpError(500, `Không mở được lõi ShardX: ${e.message}`);
+    }
+    let closedEarly = false;
+    session.on('close', () => {
+      if (this.running.get(id)?.context === session) this._finish(id, session);
+      else closedEarly = true;
+    });
+    const timers = [];
+    let info;
+    try {
+      let importedCookies = 0;
+      if (syncInfo && this.sync) importedCookies = await this.sync.importCookiesIfRestored(id, session).catch(() => 0);
+      if (profile.startUrl && /^https?:\/\//i.test(profile.startUrl)) await session.openStartUrl(profile.startUrl).catch(() => {});
+      info = {
+        id, name: profile.name, startedAt: new Date().toISOString(),
+        cdpPort, cdpUrl: `http://127.0.0.1:${cdpPort}`, wsEndpoint: session.wsEndpoint,
+        engine: 'shardx', template: fp.shardx?.template || null, device: launch.os,
+        browser: 'ShardX', browserVersion: session.version,
+        ip: geo?.ip || null, country: geo?.country || null, countryCode: geo?.countryCode || null,
+        timezone: timezoneId || 'system', locale: locale || 'system',
+        sync: syncInfo ? { ...syncInfo, importedCookies } : null,
+      };
+      if (syncInfo && this.sync) {
+        const snap = () => session.cookies().then((c) => this.sync.snapshotCookies(id, c)).catch(() => {});
+        snap();
+        timers.push(setInterval(snap, 20 * 1000));
+        session.on('pageClosed', snap);
+        if (!syncInfo.offline) timers.push(setInterval(() => this.sync.heartbeat(id), 30 * 1000));
+      }
+      if (closedEarly) throw httpError(500, 'Lõi ShardX đã đóng ngay sau khi mở');
+    } catch (e) {
+      timers.forEach(clearInterval);
+      await session.close().catch(() => {});
+      if (localProxy) await localProxy.close();
+      throw e.status ? e : httpError(500, `Không khởi tạo được lõi ShardX: ${e.message.split('\n')[0]}`);
+    }
+    this.running.set(id, { context: session, localProxy, info, timers, synced: !!syncInfo });
     this.store.touchProfile(id);
     this.emit('change', { id, running: true });
     return info;

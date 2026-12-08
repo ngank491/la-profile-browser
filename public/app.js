@@ -71,7 +71,7 @@
     $$('.tab').forEach((x) => x.classList.toggle('active', x === t));
     $$('.panel').forEach((p) => { p.hidden = p.id !== 'tab-' + t.dataset.tab; });
     if (t.dataset.tab === 'proxies') loadProxies();
-    if (t.dataset.tab === 'settings') { loadSettings(); loadSync(); loadUpdate(); }
+    if (t.dataset.tab === 'settings') { loadSettings(); loadSync(); loadUpdate(); loadShardx(); }
   }));
 
   // ---------------- data ----------------
@@ -171,7 +171,7 @@
     $('#profile-rows').innerHTML = slice.map((p) => `
       <tr data-id="${esc(p.id)}">
         <td class="chk"><input type="checkbox" class="row-chk" ${state.selected.has(p.id) ? 'checked' : ''} aria-label="Chọn"></td>
-        <td><div class="name">${esc(p.name)}<span class="pid" title="ID dùng cho API">${esc(p.id)}</span></div>${(p.tags || []).map((t) => `<span class="chip">${esc(t)}</span>`).join('')}</td>
+        <td><div class="name">${esc(p.name)}<span class="pid" title="ID dùng cho API">${esc(p.id)}</span></div>${p.fingerprint?.engine === 'shardx' ? `<span class="chip sx" title="Lõi ShardX · ${esc(p.fingerprint.shardx?.template || '')}">ShardX</span>` : ''}${(p.tags || []).map((t) => `<span class="chip">${esc(t)}</span>`).join('')}</td>
         <td>${p.group ? esc(p.group) : '<span class="muted">—</span>'}</td>
         <td>${proxyCell(p)}</td>
         <td>${statusCell(p)}</td>
@@ -358,9 +358,66 @@
     f.lcCustom.hidden = f.lcMode.value !== 'custom';
   }
 
+  // ---------------- lõi ShardX ----------------
+  let sx = null; let sxTemplates = null; let sxPoll = null;
+  async function loadShardx() {
+    try { sx = await api('GET', '/shardx'); } catch { return; }
+    if (sx.installed && !sxTemplates) { try { sxTemplates = await api('GET', '/shardx/templates'); } catch { /* bỏ qua */ } }
+    renderShardx();
+  }
+  function renderShardx() {
+    if (!sx) return;
+    const busy = sx.status === 'downloading';
+    let t;
+    if (!sx.supported) t = 'Máy này không dùng được lõi ShardX (chỉ có cho Windows x64 / Linux x64).';
+    else if (sx.installed) t = `<span class="ok">Đã tải</span> lõi Chromium ${esc(sx.version)} · ${sx.templates} mẫu thiết bị.`;
+    else if (busy) t = `Đang tải ${sx.phase === 'extract' ? '(giải nén)' : ''}… ${sx.progress}%`;
+    else t = `Chưa tải. Dung lượng khoảng ${Math.round((sx.size || 0) / 1048576)} MB, tải một lần cho mỗi máy.`;
+    if (sx.status === 'error') t += `<br><span class="bad">${esc(sx.error)}</span>`;
+    if (sx.sha256) t += `<br><span class="muted">Chỉ nhận đúng bản đã kiểm tra: SHA-256 ${esc(sx.sha256.slice(0, 16))}…</span>`;
+    $('#sx-status').innerHTML = t;
+    $('#sx-license').textContent = sx.license || '';
+    $('#sx-progress').hidden = !busy;
+    $('#sx-bar').style.width = `${sx.progress || 0}%`;
+    $('#btn-sx-install').hidden = !sx.supported || sx.installed;
+    $('#btn-sx-install').disabled = busy;
+    if (busy && !sxPoll) sxPoll = setInterval(loadShardx, 1000);
+    if (!busy && sxPoll) { clearInterval(sxPoll); sxPoll = null; }
+  }
+  $('#btn-sx-install').addEventListener('click', async () => {
+    if (!confirm(`Tải lõi ShardX từ máy chủ của nhóm ShardBrowser?\n\n${sx?.license || ''}`)) return;
+    try { sx = await api('POST', '/shardx/install'); renderShardx(); } catch (e) { toast(e.message, 'err'); }
+  });
+  function fillTemplateSelect(sel, cur) {
+    const groups = {};
+    for (const t of sxTemplates || []) (groups[t.os] = groups[t.os] || []).push(t);
+    let html = '<optgroup label="Ngẫu nhiên">' + ['Windows', 'macOS', 'Linux', 'Android'].map((o) => `<option value="random:${o}">Ngẫu nhiên — ${o}</option>`).join('') + '</optgroup>';
+    for (const os of Object.keys(groups).sort()) {
+      html += `<optgroup label="${esc(os)}">` + groups[os].map((t) => `<option value="${esc(t.id)}">${esc(t.id)}${t.gpu ? ' — ' + esc(t.gpu.replace(/^ANGLE \(|\)$/g, '').slice(0, 60)) : ''}${t.screen ? ' · ' + esc(t.screen) : ''}</option>`).join('') + '</optgroup>';
+    }
+    sel.innerHTML = html;
+    if (cur && ![...sel.options].some((o) => o.value === cur)) sel.insertAdjacentHTML('afterbegin', `<option value="${esc(cur)}">${esc(cur)}</option>`);
+    sel.value = cur || 'random:Windows';
+  }
+  function syncEngineInputs(f, p) {
+    const isSx = f.engine.value === 'shardx';
+    $('#lbl-sx-tpl').hidden = !isSx;
+    f.querySelectorAll('.chrome-only').forEach((el) => { el.hidden = isSx; });
+    $('#fp-engine-note').textContent = isSx
+      ? 'Lõi ShardX giả lập trọn một thiết bị (GPU, màn hình, font, CPU/RAM, Client Hints, TLS) theo mẫu đã chọn; múi giờ, ngôn ngữ và vị trí vẫn theo IP proxy như bên dưới.'
+      : 'Giữ nguyên hệ điều hành, user-agent và GPU thật của máy; chỉ thay những tín hiệu cần để các profile khác nhau và khớp với IP.';
+    const warn = [];
+    if (isSx && sx && !sx.installed) warn.push('Máy này chưa tải lõi ShardX — vào Cài đặt & API → Lõi ShardX để tải trước khi lưu.');
+    const curEngine = p?.fingerprint?.engine || 'chrome';
+    if (p && curEngine !== f.engine.value) warn.push('Đổi lõi có thể phải đăng nhập lại các trang: cookie của Chrome và của lõi ShardX được mã hoá khác nhau. Website cũng sẽ thấy như một thiết bị khác.');
+    $('#fp-engine-warn').textContent = warn.join(' ');
+    $('#fp-engine-warn').hidden = warn.length === 0;
+  }
+
   async function openProfileDialog(id = null) {
     // danh sách proxy có thể đã đổi (máy khác đồng bộ về, tạo qua API) => tải lại trước khi dựng ô chọn
     try { await loadProxies(); } catch { /* dùng danh sách đang có */ }
+    await loadShardx();
     const f = $('#form-profile');
     const p = id ? state.profiles.find((x) => x.id === id) : null;
     state.editingId = id;
@@ -397,7 +454,12 @@
     $('#fp-seed').textContent = p ? `· seed ${fp.seed}` : '· sinh tự động khi lưu';
     $('#btn-regen-fp').hidden = !p;
     $('#btn-regen-fp').disabled = !!(p && (p.running || p.busy));
+    f.engine.value = fp.engine === 'shardx' ? 'shardx' : 'chrome';
+    fillTemplateSelect(f.shardxTemplate, fp.shardx?.template);
+    if (fp.engine === 'shardx') $('#fp-seed').textContent = `· ShardX ${fp.shardx?.template || ''}`;
+    f.engine.onchange = () => syncEngineInputs(f, p);
     syncModeInputs(f);
+    syncEngineInputs(f, p);
     $('#dlg-profile').showModal();
   }
 
@@ -429,6 +491,8 @@
     if (f.screen.value !== 'Ngẫu nhiên') { const [w, h] = f.screen.value.split('x').map(Number); fp.screen = { width: w, height: h }; }
     if (f.hardwareConcurrency.value !== 'Ngẫu nhiên') fp.hardwareConcurrency = Number(f.hardwareConcurrency.value);
     if (f.deviceMemory.value !== 'Ngẫu nhiên') fp.deviceMemory = Number(f.deviceMemory.value);
+    fp.engine = f.engine.value;
+    if (fp.engine === 'shardx') fp.shardxTemplate = f.shardxTemplate.value;
     const body = {
       name: f.name.value, group: f.group.value, tags: f.tags.value, notes: f.notes.value,
       startUrl: f.startUrl.value, proxyId: f.proxyId.value || null, fingerprint: fp,
@@ -450,8 +514,11 @@
   $('#btn-bulk-create').addEventListener('click', () => {
     $('#form-bulk').reset();
     $('#bulk-error').hidden = true;
+    $('#lbl-bulk-sx').hidden = true;
+    loadShardx();
     $('#dlg-bulk').showModal();
   });
+  $('#form-bulk').engine.addEventListener('change', (e) => { $('#lbl-bulk-sx').hidden = e.target.value !== 'shardx'; });
   $('#form-bulk').addEventListener('submit', async (e) => {
     if (e.submitter?.value !== 'ok') return;
     e.preventDefault();
@@ -460,6 +527,7 @@
       const r = await api('POST', '/profiles/bulk', {
         prefix: f.prefix.value, count: Number(f.count.value), group: f.group.value,
         proxyIds: f.proxyMode.value === 'rr' ? state.proxies.map((p) => p.id) : [],
+        fingerprint: f.engine.value === 'shardx' ? { engine: 'shardx', shardxTemplate: f.shardxTemplate.value } : undefined,
       });
       $('#dlg-bulk').close();
       toast(`Đã tạo ${r.created} profile`, 'ok');

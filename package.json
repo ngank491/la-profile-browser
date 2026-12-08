@@ -1,14 +1,14 @@
 {
   "name": "la-profile-browser",
   "productName": "LA Profile Browser",
-  "version": "0.4.4",
+  "version": "0.5.0",
   "description": "Quản lý nhiều profile trình duyệt cách ly, proxy riêng, fingerprint nhất quán",
   "main": "electron/main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
     "server": "node src/cli.js",
-    "test": "node test/smoke.js && node test/sync.js && node test/fingerprint.js && node test/update.js && node test/geo.js",
+    "test": "node test/smoke.js && node test/sync.js && node test/fingerprint.js && node test/update.js && node test/geo.js && node test/shardx.js",
     "dist:win": "electron-builder --win zip --x64",
     "release": "node scripts/release.js"
   },
@@ -18,7 +18,9 @@
     "playwright-core": "^1.65.1",
     "proxy-chain": "^3.0.3",
     "sql.js": "^1.16.0",
-    "tar": "^7.5.23"
+    "tar": "^7.5.23",
+    "ws": "^8.23.1",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "electron": "^45.3.3",

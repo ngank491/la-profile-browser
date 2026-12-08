@@ -96,6 +96,14 @@
           </label>
           <pre class="code" id="api-example"></pre>
         </div>
+        <div class="card" id="shardx-card">
+          <h3>Lõi ShardX <span class="chip">thử nghiệm</span></h3>
+          <p class="muted">Chromium 158 đã vá của nhóm ShardBrowser: đổi fingerprint ngay trong lõi (WebGL, font, Client Hints, TLS, worker…) thay vì chèn JavaScript. Chọn cho từng profile trong mục Fingerprint.</p>
+          <p id="sx-status" class="muted">—</p>
+          <div class="progress" id="sx-progress" hidden><div id="sx-bar"></div></div>
+          <p class="upd-warn" id="sx-license"></p>
+          <button class="btn primary" id="btn-sx-install" hidden>Tải lõi ShardX</button>
+        </div>
         <div class="card" id="update-card">
           <h3>Cập nhật phần mềm</h3>
           <p id="upd-status" class="muted">—</p>
@@ -161,7 +169,17 @@
       </div>
       <details class="fp" open>
         <summary>Fingerprint <span class="muted" id="fp-seed"></span></summary>
-        <p class="muted">Giữ nguyên hệ điều hành, user-agent và GPU thật của máy; chỉ thay những tín hiệu cần để các profile khác nhau và khớp với IP.</p>
+        <div class="formgrid">
+          <label>Lõi trình duyệt
+            <select name="engine">
+              <option value="chrome">Chrome/Edge của máy (mặc định)</option>
+              <option value="shardx">ShardX — đổi fingerprint trong lõi (thử nghiệm)</option>
+            </select>
+          </label>
+          <label id="lbl-sx-tpl" hidden>Thiết bị giả lập <select name="shardxTemplate"></select></label>
+        </div>
+        <p class="muted" id="fp-engine-note">Giữ nguyên hệ điều hành, user-agent và GPU thật của máy; chỉ thay những tín hiệu cần để các profile khác nhau và khớp với IP.</p>
+        <p class="upd-warn" id="fp-engine-warn" hidden></p>
         <div class="formgrid">
           <label>Múi giờ
             <select name="tzMode"><option value="auto">Theo IP proxy</option><option value="system">Theo máy</option><option value="custom">Tự nhập…</option></select>
@@ -171,9 +189,9 @@
             <select name="lcMode"><option value="auto">Theo quốc gia của IP</option><option value="system">Theo máy</option><option value="custom">Tự nhập…</option></select>
             <input name="lcCustom" placeholder="vi-VN" hidden>
           </label>
-          <label>Độ phân giải màn hình <select name="screen"></select></label>
-          <label>Số nhân CPU <select name="hardwareConcurrency"></select></label>
-          <label>RAM (GB) <select name="deviceMemory"><option>2</option><option>4</option><option>8</option></select></label>
+          <label class="chrome-only">Độ phân giải màn hình <select name="screen"></select></label>
+          <label class="chrome-only">Số nhân CPU <select name="hardwareConcurrency"></select></label>
+          <label class="chrome-only">RAM (GB) <select name="deviceMemory"><option>2</option><option>4</option><option>8</option></select></label>
           <label>Vị trí (geolocation) <select name="geolocation"><option value="auto">Theo IP proxy</option><option value="off">Không giả lập</option></select></label>
           <label>WebRTC <select name="webrtc"><option value="proxy_only">Chỉ qua proxy (chống lộ IP)</option><option value="default">Mặc định</option></select></label>
           <label class="checks">Nhiễu chống trùng
@@ -201,6 +219,15 @@
         <label>Nhóm <input name="group" list="groups-list"></label>
         <label>Gán proxy
           <select name="proxyMode"><option value="none">Không dùng proxy</option><option value="rr">Xoay vòng qua tất cả proxy</option></select>
+        </label>
+        <label>Lõi trình duyệt
+          <select name="engine"><option value="chrome">Chrome/Edge của máy</option><option value="shardx">ShardX (thử nghiệm)</option></select>
+        </label>
+        <label id="lbl-bulk-sx" hidden>Thiết bị giả lập
+          <select name="shardxTemplate">
+            <option value="random:Windows">Ngẫu nhiên — Windows</option><option value="random:macOS">Ngẫu nhiên — macOS</option>
+            <option value="random:Linux">Ngẫu nhiên — Linux</option><option value="random:Android">Ngẫu nhiên — Android</option>
+          </select>
         </label>
       </div>
       <p class="muted">Mỗi profile được sinh fingerprint riêng. Nên mỗi tài khoản một profile và một proxy cố định.</p>

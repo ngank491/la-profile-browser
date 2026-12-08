@@ -9,6 +9,7 @@ const fingerprint = require('./core/fingerprint');
 const { checkProxy, parseProxyLines } = require('./core/net');
 const { SyncClient } = require('./core/sync');
 const { Updater } = require('./core/updater');
+const { ShardX } = require('./core/shardx');
 const PKG_VERSION = require('../package.json').version;
 
 const DEFAULT_PORT = 47800;
@@ -21,7 +22,8 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
     token = crypto.randomBytes(24).toString('hex');
     store.setSetting('apiToken', token);
   }
-  const launcher = new Launcher({ store, dataDir, headless });
+  const shardx = new ShardX({ dataDir });
+  const launcher = new Launcher({ store, dataDir, headless, shardx });
   const sync = new SyncClient({ store, dataDir });
   sync.launcher = launcher;
   launcher.sync = sync;
@@ -90,9 +92,17 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
     if (!p) throw httpError(404, 'Không tìm thấy profile');
     return withStatus(p);
   }));
+  // Lõi ShardX: dựng fingerprint ShardX cố định khi chọn lõi lần đầu hoặc khi đổi mẫu thiết bị.
+  //   fingerprint.shardxTemplate: id mẫu | 'random:Windows' | 'random:macOS' | 'random:Linux' | 'random:Android'
+  const applyEngine = (fp, fpBody) => {
+    if (fp.engine !== 'shardx') return fp;
+    const tpl = isObj(fpBody) && typeof fpBody.shardxTemplate === 'string' ? fpBody.shardxTemplate : null;
+    if (!fp.shardx || (tpl && tpl !== fp.shardx.template)) fp.shardx = shardx.buildProfileConfig(tpl || 'random:Windows');
+    return fp;
+  };
   app.post('/api/profiles', wrap((req) => {
     const input = profileInput(req.body);
-    const fp = fingerprint.merge(fingerprint.generate(), req.body.fingerprint || {});
+    const fp = applyEngine(fingerprint.merge(fingerprint.generate(), req.body.fingerprint || {}), req.body.fingerprint);
     return withStatus(store.createProfile(input, fp));
   }));
   // Tạo nhiều profile một lần: { prefix, count, group, proxyIds?: [] (gán xoay vòng) }
@@ -105,14 +115,14 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
     // kiểm tra hết trước khi tạo, để không tạo dở dang rồi mới báo lỗi
     const bad = proxyIds.find((pid) => typeof pid !== 'string' || !store.getProxy(pid));
     if (bad !== undefined) throw httpError(400, `Proxy không tồn tại: ${bad}`);
-    fingerprint.merge(fingerprint.generate(), req.body.fingerprint || {});
+    applyEngine(fingerprint.merge(fingerprint.generate(), req.body.fingerprint || {}), req.body.fingerprint); // kiểm tra trước (vd chưa tải lõi)
     const start = store.listProfiles().length + 1;
     const created = [];
     for (let i = 0; i < count; i++) {
       created.push(store.createProfile({
         ...input, name: `${prefix} ${start + i}`,
         proxyId: proxyIds.length ? proxyIds[i % proxyIds.length] : null,
-      }, fingerprint.merge(fingerprint.generate(), req.body.fingerprint || {})));
+      }, applyEngine(fingerprint.merge(fingerprint.generate(), req.body.fingerprint || {}), req.body.fingerprint)));
     }
     return { created: created.length };
   }));
@@ -121,7 +131,7 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
     if (!cur) throw httpError(404, 'Không tìm thấy profile');
     const patch = profileInput(req.body);
     delete patch.id;
-    if (req.body.fingerprint !== undefined) patch.fingerprint = fingerprint.merge(cur.fingerprint, req.body.fingerprint);
+    if (req.body.fingerprint !== undefined) patch.fingerprint = applyEngine(fingerprint.merge(cur.fingerprint, req.body.fingerprint), req.body.fingerprint);
     return withStatus(store.updateProfile(req.params.id, patch));
   }));
   app.post('/api/profiles/:id/regenerate-fingerprint', wrap((req) => {
@@ -130,7 +140,13 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
     if (launcher.isBusy(cur.id)) throw httpError(409, 'Đóng profile trước khi đổi fingerprint');
     // giữ các lựa chọn của người dùng (múi giờ, ngôn ngữ...), chỉ sinh lại phần phần cứng/seed
     const keep = { timezone: cur.fingerprint.timezone, locale: cur.fingerprint.locale, geolocation: cur.fingerprint.geolocation, noise: cur.fingerprint.noise, webrtc: cur.fingerprint.webrtc };
-    return withStatus(store.updateProfile(cur.id, { fingerprint: fingerprint.merge(fingerprint.generate(), keep) }));
+    const fp = fingerprint.merge(fingerprint.generate(), keep);
+    // lõi ShardX: giữ lõi, sinh lại thiết bị từ cùng mẫu (seed mới)
+    if (cur.fingerprint.engine === 'shardx') {
+      fp.engine = 'shardx';
+      fp.shardx = shardx.buildProfileConfig(cur.fingerprint.shardx?.template || 'random:Windows');
+    }
+    return withStatus(store.updateProfile(cur.id, { fingerprint: fp }));
   }));
   app.delete('/api/profiles/:id', wrap((req) => {
     const id = req.params.id;
@@ -153,6 +169,14 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
   app.post('/api/profiles/:id/stop', wrap(async (req) => ({ stopped: await launcher.stop(req.params.id) })));
   app.get('/api/running', wrap(() => launcher.listRunning()));
   app.post('/api/stop-all', wrap(async () => { await launcher.stopAll(); }));
+
+  // ---------- lõi ShardX (thử nghiệm) ----------
+  app.get('/api/shardx', wrap(() => shardx.status()));
+  app.post('/api/shardx/install', wrap(() => {
+    shardx.install().catch(() => {}); // chạy nền; theo dõi tiến độ qua GET /api/shardx
+    return shardx.status();
+  }));
+  app.get('/api/shardx/templates', wrap(() => shardx.templates()));
 
   // ---------- proxies ----------
   app.get('/api/proxies', wrap(() => store.listProxies()));
@@ -231,7 +255,7 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'Không có API này' }));
 
-  return { app, store, launcher, sync, updater, token };
+  return { app, store, launcher, sync, updater, shardx, token };
 }
 
 // Khởi động HTTP server; nếu cổng mặc định bận thì lấy cổng ngẫu nhiên.
