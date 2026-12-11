@@ -12,6 +12,7 @@ const { httpError } = require('./store');
 const { LaBrowserToolset } = require('./ai-browser');
 const P = require('./ai-providers');
 const G = require('./ai-gemini');
+const C = require('./ai-chatgpt');
 
 const EFFORTS = ['low', 'medium', 'high'];
 const DEFAULTS = { effort: 'medium', maxSteps: 40, maxCostUsd: 1, approval: 'sensitive' };
@@ -100,6 +101,8 @@ class AgentManager {
     this.geminiBaseURL = geminiBaseURL || process.env.LAPB_GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com';
     this.openaiBaseURL = openaiBaseURL || process.env.LAPB_OPENAI_BASE_URL || 'https://api.openai.com';
     this.tasks = new Map();
+    this.logins = new Map(); // đăng nhập ChatGPT đang chờ người dùng xác nhận
+    this.refreshing = new Map(); // id khoá -> promise làm mới token (tránh làm mới 2 lần cùng lúc)
     launcher.on('change', ({ id, running }) => {
       if (running) return;
       for (const t of this.tasks.values()) {
@@ -123,11 +126,19 @@ class AgentManager {
   _key(e) { return secret.decrypt(this.store.key, e.keyEnc); }
   _entryOut(e) {
     let hint = '(lỗi giải mã)';
-    try { const k = this._key(e); hint = `${k.slice(0, 6)}…${k.slice(-4)}`; } catch { /* khoá hỏng */ }
+    let account = '';
+    try {
+      const k = this._key(e);
+      if (e.provider === 'chatgpt') {
+        const b = JSON.parse(k);
+        account = b.email || `tài khoản ${String(b.accountId).slice(0, 8)}`;
+        hint = `${account}${b.plan ? ` (${b.plan})` : ''}`;
+      } else hint = `${k.slice(0, 6)}…${k.slice(-4)}`;
+    } catch { /* khoá hỏng */ }
     return {
       id: e.id, provider: e.provider, providerLabel: P.PROVIDERS[e.provider].label, label: e.label || '', model: e.model,
       modelLabel: P.modelLabel(e.provider, e.model), enabled: e.enabled !== false, keyHint: hint,
-      name: e.label || `${P.PROVIDERS[e.provider].label.replace('Anthropic ', '').replace('Google ', '').replace('OpenAI ', '')} · ${P.modelLabel(e.provider, e.model)}`,
+      name: e.label || (e.provider === 'chatgpt' ? `ChatGPT · ${account || 'tài khoản'}` : null) || `${P.PROVIDERS[e.provider].label.replace('Anthropic ', '').replace('Google ', '').replace('OpenAI ', '')} · ${P.modelLabel(e.provider, e.model)}`,
     };
   }
   config() {
@@ -136,7 +147,7 @@ class AgentManager {
     for (const k of Object.keys(DEFAULTS)) if (c[k] !== undefined) out[k] = c[k];
     out.providers = c.providers.map((e) => this._entryOut(e));
     out.hasKey = out.providers.some((e) => e.enabled);
-    out.providerTypes = Object.fromEntries(Object.entries(P.PROVIDERS).map(([id, v]) => [id, { label: v.label, keyPage: v.keyPage, defaultModel: v.defaultModel, models: v.models, keyHelp: v.keyHelp }]));
+    out.providerTypes = Object.fromEntries(Object.entries(P.PROVIDERS).map(([id, v]) => [id, { label: v.label, keyPage: v.keyPage, defaultModel: v.defaultModel, models: v.models, keyHelp: v.keyHelp, login: !!v.login }]));
     return out;
   }
   setConfig(b) {
@@ -167,6 +178,7 @@ class AgentManager {
     const provider = String(b.provider || '');
     const meta = P.PROVIDERS[provider];
     if (!meta) throw httpError(400, 'Hãng AI không hỗ trợ');
+    if (meta.login) throw httpError(400, 'ChatGPT đăng nhập: dùng nút "Đăng nhập ChatGPT"');
     const key = String(b.key || '').trim();
     if (!meta.checkKey(key)) throw httpError(400, `Khoá không đúng dạng — ${meta.keyHelp}`);
     const model = String(b.model || '').trim() || meta.defaultModel;
@@ -189,6 +201,7 @@ class AgentManager {
     if (b.label !== undefined) e.label = String(b.label || '').trim().slice(0, 60);
     if (b.enabled !== undefined) e.enabled = !!b.enabled;
     if (b.key !== undefined) {
+      if (e.provider === 'chatgpt') throw httpError(400, 'Tài khoản ChatGPT: đăng nhập lại thay vì nhập khoá');
       const k = String(b.key || '').trim();
       if (!P.PROVIDERS[e.provider].checkKey(k)) throw httpError(400, `Khoá không đúng dạng — ${P.PROVIDERS[e.provider].keyHelp}`);
       e.keyEnc = secret.encrypt(this.store.key, k);
@@ -211,6 +224,7 @@ class AgentManager {
   }
   async listProviderModels(pid) {
     const e = this._entry(this._cfgRaw(), pid);
+    if (e.provider === 'chatgpt') return { models: P.PROVIDERS.chatgpt.models.map(([id]) => id) }; // không có API liệt kê model
     try { return { models: await P.listModels(e, this._key(e), { anthropicBaseURL: this.baseURL, geminiBaseURL: this.geminiBaseURL, openaiBaseURL: this.openaiBaseURL }) }; }
     catch (err) { throw this._apiError(err); }
   }
@@ -219,7 +233,10 @@ class AgentManager {
     const t0 = Date.now();
     try {
       let reply = '';
-      if (e.provider === 'openai') {
+      if (e.provider === 'chatgpt') {
+        const r = await C.responses((force) => this._chatgptBundle(e.id, force), { model: e.model, instructions: 'Reply briefly.', input: [{ role: 'user', content: [{ type: 'input_text', text: 'Trả lời đúng một chữ: OK' }] }] });
+        reply = C.outputText(r);
+      } else if (e.provider === 'openai') {
         const r = await P.openaiChat(this.openaiBaseURL, this._key(e), { model: e.model, messages: [{ role: 'user', content: 'Trả lời đúng một chữ: OK' }], max_completion_tokens: 2048 });
         reply = String(((r.choices || [])[0]?.message?.content) || '').trim();
       } else if (e.provider === 'gemini') {
@@ -238,6 +255,73 @@ class AgentManager {
     if (!e) throw httpError(400, 'Chưa có khoá AI nào (Trợ lý AI → Cài đặt AI → Thêm khoá)');
     return this.testProvider(e.id);
   }
+  // ---------- đăng nhập ChatGPT (mã thiết bị) ----------
+  async chatgptLoginStart() {
+    for (const [id, l] of this.logins) if (l.status !== 'pending' || Date.now() > l.flow.expiresAt) { clearTimeout(l.timer); this.logins.delete(id); }
+    if (this.logins.size >= 3) throw httpError(429, 'Đang có nhiều lượt đăng nhập ChatGPT chờ — hoàn tất hoặc chờ hết hạn');
+    let flow;
+    try { flow = await C.requestDeviceCode(); } catch (err) { throw this._apiError(err); }
+    const id = crypto.randomBytes(6).toString('hex');
+    const l = { flow, status: 'pending', error: '', entry: null, timer: null };
+    this.logins.set(id, l);
+    const tick = async () => {
+      if (l.status !== 'pending') return;
+      try {
+        const b = await C.pollDevice(flow);
+        if (!b) { l.timer = setTimeout(tick, flow.interval * 1000); return; }
+        l.entry = this._saveChatgpt(b);
+        l.status = 'done';
+      } catch (err) { l.status = 'error'; l.error = err.message; }
+    };
+    l.timer = setTimeout(tick, flow.interval * 1000);
+    return { id, userCode: flow.userCode, verifyUrl: C.VERIFY_URL, expiresAt: new Date(flow.expiresAt).toISOString() };
+  }
+  chatgptLoginStatus(id) {
+    const l = this.logins.get(id);
+    if (!l) throw httpError(404, 'Lượt đăng nhập không còn — bấm đăng nhập lại');
+    return { status: l.status, error: l.error, provider: l.entry };
+  }
+  chatgptLoginCancel(id) {
+    const l = this.logins.get(id);
+    if (l) { clearTimeout(l.timer); l.status = 'cancelled'; this.logins.delete(id); }
+  }
+  // Lưu tài khoản vừa đăng nhập: đã có (cùng accountId) thì cập nhật token, chưa có thì thêm cuối danh sách.
+  _saveChatgpt(b) {
+    const c = this._cfgRaw();
+    const enc = secret.encrypt(this.store.key, JSON.stringify(b));
+    let e = c.providers.find((x) => {
+      if (x.provider !== 'chatgpt') return false;
+      try { return JSON.parse(this._key(x)).accountId === b.accountId; } catch { return false; }
+    });
+    if (e) { e.keyEnc = enc; e.enabled = true; } else {
+      if (c.providers.length >= 30) throw httpError(400, 'Tối đa 30 khoá');
+      e = { id: crypto.randomBytes(4).toString('hex'), provider: 'chatgpt', label: '', keyEnc: enc, model: P.PROVIDERS.chatgpt.defaultModel, enabled: true };
+      c.providers.push(e);
+    }
+    this._save(c);
+    return this._entryOut(e);
+  }
+  // Token còn hạn của tài khoản ChatGPT (đọc mới từ DB; hết hạn / bị 401 thì làm mới rồi lưu lại).
+  async _chatgptBundle(pid, force) {
+    const read = () => JSON.parse(this._key(this._entry(this._cfgRaw(), pid)));
+    let b = read();
+    if (!force && b.expiresAt > Date.now() + 60000) return b;
+    if (!this.refreshing.has(pid)) {
+      const expected = b.access;
+      this.refreshing.set(pid, (async () => {
+        const cur = read();
+        if (cur.access !== expected && cur.expiresAt > Date.now() + 60000) return cur; // nơi khác vừa làm mới
+        const nb = await C.refresh(cur);
+        const c = this._cfgRaw();
+        const e = c.providers.find((x) => x.id === pid);
+        if (e) { e.keyEnc = secret.encrypt(this.store.key, JSON.stringify(nb)); this._save(c); }
+        return nb;
+      })().finally(() => this.refreshing.delete(pid)));
+    }
+    b = await this.refreshing.get(pid);
+    return b;
+  }
+
   _claudeClient(e) {
     return new Anthropic({ apiKey: this._key(e), baseURL: this.baseURL, maxRetries: 2, timeout: 5 * 60 * 1000 });
   }
@@ -318,6 +402,7 @@ class AgentManager {
     t.messages = [{ role: 'user', content: t.firstPrompt }];
     t.contents = [{ role: 'user', parts: [{ text: t.firstPrompt }] }];
     t.oai = [{ role: 'user', content: t.firstPrompt }];
+    t.rsp = [{ role: 'user', content: [{ type: 'input_text', text: t.firstPrompt }] }];
   }
 
   async message(id, text) {
@@ -329,6 +414,7 @@ class AgentManager {
     this._event(t, 'user', s);
     if (t.entry.provider === 'gemini') this._appendUserGemini(t, s);
     else if (t.entry.provider === 'openai') this._appendUserOpenAI(t, s);
+    else if (t.entry.provider === 'chatgpt') this._appendUserChatgpt(t, s);
     else this._appendUser(t, s);
     t.status = 'running';
     this._loop(t);
@@ -396,6 +482,14 @@ class AgentManager {
       for (const c of last.tool_calls) t.oai.push({ role: 'tool', tool_call_id: c.id, content: JSON.stringify({ error: 'Người dùng đã dừng trước khi làm bước này.' }) });
     }
     t.oai.push({ role: 'user', content: text });
+  }
+
+  _appendUserChatgpt(t, text) {
+    const done = new Set(t.rsp.filter((x) => x.type === 'function_call_output').map((x) => x.call_id));
+    for (const x of t.rsp.filter((i) => i.type === 'function_call' && !done.has(i.call_id))) {
+      t.rsp.push({ type: 'function_call_output', call_id: x.call_id, output: JSON.stringify({ error: 'Người dùng đã dừng trước khi làm bước này.' }) });
+    }
+    t.rsp.push({ role: 'user', content: [{ type: 'input_text', text }] });
   }
 
   _event(t, type, text, extra = {}) {
@@ -482,6 +576,7 @@ class AgentManager {
   }
 
   _addCost(t, tin, tout, cacheWrite = 0, cacheRead = 0) {
+    if (t.entry.provider === 'chatgpt') return; // trả theo gói ChatGPT, không tính theo token
     const p = P.price(t.entry.model);
     t.costUsd += (tin * p.in + cacheWrite * p.in * 1.25 + cacheRead * p.cacheRead + tout * p.out) / 1e6;
   }
@@ -512,7 +607,7 @@ class AgentManager {
   _loop(t) {
     t.abort = new AbortController();
     const signal = t.abort.signal;
-    const runners = { gemini: '_runGemini', openai: '_runOpenAI', anthropic: '_runClaude' };
+    const runners = { gemini: '_runGemini', openai: '_runOpenAI', chatgpt: '_runChatgpt', anthropic: '_runClaude' };
     const run = this[runners[t.entry.provider]](t, signal);
     run.catch((e) => {
       if (signal.aborted || e instanceof Anthropic.APIUserAbortError) return;
@@ -707,6 +802,76 @@ class AgentManager {
       if (signal.aborted) return;
       // Kết quả công cụ của OpenAI chỉ nhận chữ => ảnh chụp gửi kèm trong một lượt user ngay sau.
       if (images.length) t.oai.push({ role: 'user', content: [{ type: 'text', text: 'Ảnh chụp màn hình vừa yêu cầu:' }, ...images] });
+      await this._liveShot(t);
+    }
+  }
+
+  // ===================== ChatGPT đăng nhập (Responses API) =====================
+  async _chatgptCall(t, body, signal) {
+    for (;;) {
+      try {
+        return await C.responses((force) => this._chatgptBundle(t.entry.id, force), { ...body, model: t.entry.model }, signal);
+      } catch (e) {
+        if (signal.aborted) throw e;
+        const alt = t.calls > 0 && isFailover(e) && this._sameModelAlternatives(t)[0];
+        if (!alt) throw e;
+        this._switchEntry(t, alt, e);
+      }
+    }
+  }
+
+  async _runChatgpt(t, signal) {
+    const ts = await this._ensureToolset(t);
+    if (signal.aborted) return;
+    for (let guard = 0; guard < 500; guard++) {
+      if (signal.aborted || this._limits(t)) return;
+      const resp = await this._chatgptCall(t, {
+        instructions: SYSTEM, input: t.rsp, tools: G.RESPONSES_TOOLS, tool_choice: 'auto', parallel_tool_calls: true, prompt_cache_key: t.id,
+      }, signal);
+      if (signal.aborted) return;
+      t.calls++;
+      const out = resp.output || [];
+      const calls = [];
+      let refusal = '';
+      for (const o of out) {
+        // store:false => không gửi lại id của mục (máy chủ không lưu); bỏ mục suy luận.
+        if (o.type === 'message') {
+          const text = (o.content || []).filter((c) => c.type === 'output_text').map((c) => c.text).join('\n').trim();
+          refusal = (o.content || []).filter((c) => c.type === 'refusal').map((c) => c.refusal).join(' ') || refusal;
+          if (text) { t.rsp.push({ role: 'assistant', content: [{ type: 'output_text', text }] }); this._event(t, 'assistant', text); }
+        } else if (o.type === 'function_call') {
+          const fc = { type: 'function_call', call_id: o.call_id, name: o.name, arguments: o.arguments || '{}' };
+          t.rsp.push(fc);
+          calls.push(fc);
+        }
+      }
+      if (refusal && !calls.length) { this._event(t, 'assistant', refusal); return this._halt(t, 'error', 'AI từ chối làm việc này (vi phạm chính sách an toàn).'); }
+      if (!calls.length) {
+        if (!out.some((o) => o.type === 'message')) t.rsp.push({ role: 'assistant', content: [{ type: 'output_text', text: '…' }] });
+        t.status = 'idle';
+        return;
+      }
+      const images = [];
+      let failed = false;
+      for (const c of calls) {
+        let r;
+        let args = {};
+        try { args = JSON.parse(c.arguments) || {}; } catch { r = { response: { error: 'Tham số không phải JSON hợp lệ — gọi lại đúng định dạng.' } }; }
+        if (!r) {
+          if (failed || signal.aborted) r = { response: { error: 'Không làm vì thao tác trước đó lỗi.' } };
+          else {
+            r = await this._geminiTool(t, ts, c.name, args);
+            if (r.failed || r.refused) {
+              failed = true;
+              if (r.failed) this._event(t, 'warn', `Không làm được: ${String(r.response.error).slice(0, 300)}`);
+            }
+          }
+        }
+        t.rsp.push({ type: 'function_call_output', call_id: c.call_id, output: JSON.stringify(r.response) });
+        if (r.image) images.push({ type: 'input_image', image_url: `data:image/jpeg;base64,${r.image}` });
+      }
+      if (signal.aborted) return;
+      if (images.length) t.rsp.push({ role: 'user', content: [{ type: 'input_text', text: 'Ảnh chụp màn hình vừa yêu cầu:' }, ...images] });
       await this._liveShot(t);
     }
   }

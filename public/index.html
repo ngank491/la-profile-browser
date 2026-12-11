@@ -103,6 +103,13 @@
             <summary><b>⚙ Cài đặt AI</b> <span class="muted small" id="ai-key-state"></span></summary>
             <h4 class="ai-sub">Khoá AI <span class="muted small">— dùng theo thứ tự từ trên xuống; khoá lỗi / hết lượt thì tự sang khoá kế tiếp</span></h4>
             <div id="ai-providers" class="ai-providers"></div>
+            <div class="row ai-login-row"><button class="btn small" id="btn-ai-gpt-login">🔑 Đăng nhập ChatGPT</button><span class="muted small">dùng gói ChatGPT Plus/Pro, không cần khoá API</span></div>
+            <div class="ai-login" id="ai-gpt-login" hidden>
+              <p>1. Mở <a id="ai-gpt-url" href="https://auth.openai.com/codex/device" target="_blank" rel="noopener noreferrer">auth.openai.com/codex/device</a> và đăng nhập tài khoản ChatGPT.</p>
+              <p>2. Nhập mã: <code class="ai-login-code" id="ai-gpt-code"></code> <button class="btn small ghost" id="btn-ai-gpt-copy">Chép mã</button></p>
+              <p class="muted small" id="ai-gpt-state">Đang chờ bạn xác nhận…</p>
+              <div class="row"><button class="btn small ghost" id="btn-ai-gpt-cancel">Huỷ</button></div>
+            </div>
             <details class="ai-add" id="ai-add">
               <summary class="btn small">＋ Thêm khoá AI</summary>
               <label>Hãng AI
@@ -115,7 +122,7 @@
               <label>Tên gợi nhớ (không bắt buộc) <input id="ai-add-label" maxlength="60" placeholder="vd Gemini miễn phí 1"></label>
               <div class="row"><button class="btn primary small" id="btn-ai-add">Thêm và thử</button></div>
             </details>
-            <p class="muted small">Gemini có gói miễn phí nhưng giới hạn số lượt mỗi ngày — có thể thêm nhiều khoá Gemini cùng model để tự xoay vòng. Ở gói miễn phí Google có thể dùng dữ liệu gửi lên để cải thiện sản phẩm: không giao việc trên trang có dữ liệu nhạy cảm. ChatGPT ở đây dùng khoá API OpenAI (trả theo mức dùng, nạp tiền ở platform.openai.com), không dùng gói ChatGPT Plus. Khoá được mã hoá trên máy này, không đồng bộ lên hub.</p>
+            <p class="muted small">Gemini có gói miễn phí nhưng giới hạn số lượt mỗi ngày — có thể thêm nhiều khoá Gemini cùng model để tự xoay vòng. Ở gói miễn phí Google có thể dùng dữ liệu gửi lên để cải thiện sản phẩm: không giao việc trên trang có dữ liệu nhạy cảm. ChatGPT có hai cách: <b>Đăng nhập ChatGPT</b> (dùng lượt của gói Plus/Pro, đăng nhập nhiều tài khoản để xoay vòng khi hết lượt — cách OpenAI dành cho Codex, không phải API chính thức) hoặc khoá API OpenAI (trả theo mức dùng). Khoá được mã hoá trên máy này, không đồng bộ lên hub.</p>
             <h4 class="ai-sub">Cách làm việc</h4>
             <label>Mức suy nghĩ
               <select id="ai-effort"><option value="low">Thấp — nhanh, rẻ</option><option value="medium">Vừa (khuyên dùng)</option><option value="high">Cao — việc khó</option></select>

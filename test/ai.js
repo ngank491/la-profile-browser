@@ -57,6 +57,7 @@ const fake = http.createServer((req, res) => {
   let data = '';
   req.on('data', (c) => { data += c; });
   req.on('end', async () => {
+    if (req.url.startsWith('/auth/') || req.url.startsWith('/backend/')) return chatgpt(req, res, data);
     const body = JSON.parse(data || '{}');
     seen.push({ headers: req.headers, body, url: req.url });
     if (req.url.startsWith('/v1beta/')) return gemini(req, res, body);
@@ -112,6 +113,46 @@ async function openai(req, res, body) {
   try { res.end(JSON.stringify(k ? await oScenario[k](body, turn) : omsg('OK'))); }
   catch (e) { res.end(JSON.stringify(omsg('LỖI KỊCH BẢN: ' + e.message))); }
 }
+// ----- ChatGPT đăng nhập giả (auth.openai.com + chatgpt.com/backend-api) -----
+const jwt = (payload) => `x.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.y`;
+const gpt = { approved: false, accounts: ['acc_one'], tokSeq: 0, limited: new Set(), expiresIn: 3600, refreshes: 0, seen: [], scenario: {} };
+const gptTokens = (acc) => ({ access_token: jwt({ seq: ++gpt.tokSeq, 'https://api.openai.com/auth': { chatgpt_account_id: acc, chatgpt_plan_type: 'plus' } }), refresh_token: `rt_${acc}`, id_token: jwt({ email: `${acc}@example.com`, 'https://api.openai.com/auth': { chatgpt_account_id: acc } }), expires_in: gpt.expiresIn });
+const sse = (res, events) => { res.setHeader('content-type', 'text/event-stream'); for (const e of events) res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`); res.end(); };
+const rmsg = (text) => ({ type: 'message', id: 'msg_1', role: 'assistant', content: [{ type: 'output_text', text }] });
+const rcall = (name, args) => ({ type: 'function_call', id: `fc_${++ocSeq}`, call_id: `call_${ocSeq}`, name, arguments: JSON.stringify(args) });
+const rdone = (output, viaItems) => [{ type: 'response.created' }, ...output.map((item) => ({ type: 'response.output_item.done', item })), { type: 'response.completed', response: { status: 'completed', output: viaItems ? [] : output, usage: { input_tokens: 1000, output_tokens: 50 } } }];
+function chatgpt(req, res, raw) {
+  const url = req.url;
+  res.setHeader('content-type', 'application/json');
+  if (url === '/auth/api/accounts/deviceauth/usercode') return res.end(JSON.stringify({ device_auth_id: 'dev_1', user_code: 'ABCD-1234', interval: 0 }));
+  if (url === '/auth/api/accounts/deviceauth/token') {
+    if (!gpt.approved) { res.statusCode = 403; return res.end('{}'); }
+    return res.end(JSON.stringify({ authorization_code: 'code_1', code_verifier: 'ver_1' }));
+  }
+  if (url === '/auth/oauth/token') {
+    const f = new URLSearchParams(raw);
+    if (f.get('grant_type') === 'authorization_code') return res.end(JSON.stringify(gptTokens(gpt.accounts.shift())));
+    gpt.refreshes++;
+    return res.end(JSON.stringify(gptTokens(f.get('refresh_token').replace(/^rt_/, ''))));
+  }
+  if (url === '/backend/codex/responses') {
+    const body = JSON.parse(raw);
+    const acc = req.headers['chatgpt-account-id'];
+    const claimsOf = JSON.parse(Buffer.from(String(req.headers.authorization).split('.')[1], 'base64url'));
+    gpt.seen.push({ acc, body, headers: req.headers, seq: claimsOf.seq });
+    if (claimsOf['https://api.openai.com/auth'].chatgpt_account_id !== acc) { res.statusCode = 401; return res.end('{}'); }
+    if (gpt.limited.has(acc)) { res.statusCode = 429; return res.end(JSON.stringify({ error: { message: 'You have hit your usage limit' } })); }
+    if (body.store !== false || body.stream !== true) { res.statusCode = 400; return res.end(JSON.stringify({ error: { message: 'store/stream' } })); }
+    if (JSON.stringify(body.input).includes('"id":')) { res.statusCode = 404; return res.end(JSON.stringify({ error: { message: 'Items are not persisted when store is false' } })); }
+    const first = body.input[0].content[0].text;
+    const k = Object.keys(gpt.scenario).find((x) => first.includes(x));
+    const turn = body.input.filter((i) => i.role === 'assistant' || i.type === 'function_call').length;
+    const out = k ? gpt.scenario[k](body, turn, acc) : [rmsg('OK')];
+    return sse(res, rdone(out, turn % 2 === 1));
+  }
+  res.statusCode = 404; res.end('{}');
+}
+
 const toolOut = (b, back = 1) => JSON.parse(b.messages.filter((m) => m.role === 'tool').slice(-back)[0].content);
 
 const lastParts = (b) => b.contents[b.contents.length - 1].parts;
@@ -125,6 +166,8 @@ const respOf = (b, i = 0) => lastParts(b).filter((p) => p.functionResponse)[i].f
   await new Promise((r) => fake.listen(0, '127.0.0.1', r));
 
   const fakeURL = `http://127.0.0.1:${fake.address().port}`;
+  process.env.LAPB_CHATGPT_AUTH_URL = `${fakeURL}/auth`;
+  process.env.LAPB_CHATGPT_API_URL = `${fakeURL}/backend`;
   const { app, launcher, token, store } = await createApp({ dataDir, headless: true, anthropicBaseURL: fakeURL, geminiBaseURL: fakeURL, openaiBaseURL: fakeURL });
   const srv = await listen(app, { port: 0 });
   const base = `http://127.0.0.1:${srv.address().port}/api`;
@@ -503,6 +546,100 @@ const respOf = (b, i = 0) => lastParts(b).filter((p) => p.functionResponse)[i].f
     const ai = b.messages.findIndex((m) => m.tool_calls);
     assert.strictEqual(b.messages[ai + 1].role, 'tool');
     assert.strictEqual(b.messages[ai + 1].tool_call_id, b.messages[ai].tool_calls[0].id);
+  });
+
+  // ===================== ChatGPT đăng nhập =====================
+  const gptLogin = async () => {
+    const l = await call('POST', '/ai/chatgpt/login');
+    assert.strictEqual(l.userCode, 'ABCD-1234');
+    assert.ok(l.verifyUrl.startsWith('https://auth.openai.com/'));
+    await sleep(5500);
+    assert.strictEqual((await call('GET', `/ai/chatgpt/login/${l.id}`)).status, 'pending');
+    gpt.approved = true;
+    let st;
+    for (let i = 0; i < 40; i++) { st = await call('GET', `/ai/chatgpt/login/${l.id}`); if (st.status !== 'pending') break; await sleep(500); }
+    gpt.approved = false;
+    assert.strictEqual(st.status, 'done', st.error);
+    return st.provider;
+  };
+  let g1, g2;
+  await step('ChatGPT đăng nhập bằng mã thiết bị: chờ xác nhận → lưu tài khoản (mã hoá), nút Thử', async () => {
+    await assert.rejects(call('POST', '/ai/providers', { provider: 'chatgpt', key: 'x'.repeat(40) }), (e) => e.status === 400);
+    g1 = await gptLogin();
+    assert.strictEqual(g1.provider, 'chatgpt');
+    assert.strictEqual(g1.name, 'ChatGPT · acc_one@example.com');
+    assert.strictEqual(g1.model, 'gpt-6-luna');
+    assert.ok(g1.keyHint.includes('(plus)'));
+    const raw = fs.readFileSync(path.join(dataDir, 'lapb.sqlite'));
+    assert.ok(!raw.includes(Buffer.from('rt_acc_one')), 'token phải được mã hoá');
+    const r = await call('POST', `/ai/providers/${g1.id}/test`);
+    assert.strictEqual(r.reply, 'OK');
+    const h = gpt.seen[gpt.seen.length - 1].headers;
+    assert.strictEqual(h['chatgpt-account-id'], 'acc_one');
+    assert.strictEqual(h.originator, 'la_profile_browser');
+    await assert.rejects(call('PUT', `/ai/providers/${g1.id}`, { key: 'x'.repeat(40) }), (e) => e.status === 400);
+  });
+
+  const grefs2 = {};
+  gpt.scenario['[C1]'] = (b, turn) => {
+    switch (turn) {
+      case 0:
+        if (!/LA Profile Browser/.test(b.instructions) || !b.tools.some((x) => x.name === 'request_approval' && x.parameters.type === 'object')) throw new Error('thiếu instructions/tools');
+        return [{ type: 'reasoning', id: 'rs_1', summary: [] }, rmsg('Mở trang.'), rcall('navigate', { url: siteUrl })];
+      case 2: {
+        const o = JSON.parse(b.input.filter((i) => i.type === 'function_call_output').pop().output);
+        if (!String(o.output.url).includes('127.0.0.1')) throw new Error('navigate sai');
+        return [rcall('read_page', { filter: 'interactive' })];
+      }
+      case 3: {
+        const tree = JSON.parse(b.input.filter((i) => i.type === 'function_call_output').pop().output).output;
+        grefs2.msg = tree.match(/textbox "Soạn tin".*\[(ref_\d+)\]/)[1];
+        grefs2.gui = tree.match(/button "Gửi tin nhắn" \[(ref_\d+)\]/)[1];
+        return [rcall('left_click', { ref: grefs2.msg }), rcall('type', { text: 'Chào' }), rcall('left_click', { ref: grefs2.gui })];
+      }
+      case 6: return [rcall('screenshot', {})];
+      case 7: {
+        const last = b.input[b.input.length - 1];
+        if (last.role !== 'user' || !last.content.some((x) => x.type === 'input_image')) throw new Error('thiếu ảnh');
+        return [rmsg('ChatGPT đăng nhập: đã gửi.')];
+      }
+      default: return [rmsg('?')];
+    }
+  };
+  await step('ChatGPT đăng nhập làm việc: hỏi duyệt nút Gửi, ảnh chụp, không gửi lại id mục, chi phí 0', async () => {
+    await launcher.start(profile.id);
+    const page = launcher.running.get(profile.id).context.pages()[0];
+    await page.goto('about:blank');
+    const t = await call('POST', '/ai/tasks', { profileId: profile.id, prompt: '[C1] chào', providerId: g1.id });
+    let d = await waitFor(t.id, (x) => x.status === 'waiting' || x.status === 'error');
+    assert.strictEqual(d.pending && d.pending.title, 'Bấm "Gửi tin nhắn"', JSON.stringify(d.events.slice(-3)));
+    await call('POST', `/ai/tasks/${t.id}/approve`, { approvalId: d.pending.id, ok: true });
+    d = await waitFor(t.id, (x) => x.status === 'idle' || x.status === 'error');
+    assert.strictEqual(d.events[d.events.length - 1].text, 'ChatGPT đăng nhập: đã gửi.', JSON.stringify(d.events.slice(-3)));
+    assert.strictEqual(await page.title(), 'SENT');
+    assert.strictEqual(d.costUsd, 0);
+  });
+
+  gpt.scenario['[C2]'] = (b, turn, acc) => (turn === 0 ? [rcall('wait', { seconds: 0 })] : [rmsg(`TIẾP BẰNG ${acc}`)]);
+  await step('Token hết hạn → tự làm mới; tài khoản hết lượt giữa chừng → sang tài khoản ChatGPT khác', async () => {
+    gpt.accounts.push('acc_two');
+    gpt.expiresIn = 30; // < 60 giây => lần gọi sau phải làm mới
+    g2 = await gptLogin();
+    gpt.expiresIn = 3600;
+    assert.strictEqual((await call('GET', '/ai/config')).providers.filter((x) => x.provider === 'chatgpt').length, 2);
+    const before = gpt.refreshes;
+    gpt.scenario['[C2]'] = (b, turn, acc) => { if (turn === 0) gpt.limited.add('acc_two'); return turn === 0 ? [rcall('wait', { seconds: 0 })] : [rmsg(`TIẾP BẰNG ${acc}`)]; };
+    const t = await call('POST', '/ai/tasks', { profileId: profile.id, prompt: '[C2] chờ', providerId: g2.id });
+    const d = await waitFor(t.id, (x) => x.status === 'idle' || x.status === 'error');
+    assert.ok(gpt.refreshes > before, 'phải làm mới token');
+    assert.strictEqual(d.events[d.events.length - 1].text, 'TIẾP BẰNG acc_one', JSON.stringify(d.events.slice(-3)));
+    assert.ok(d.events.some((e) => e.type === 'info' && /hết lượt/.test(e.text)));
+    gpt.limited.clear();
+    // đăng nhập lại cùng tài khoản => cập nhật, không thêm dòng mới
+    gpt.accounts.push('acc_one');
+    const again = await gptLogin();
+    assert.strictEqual(again.id, g1.id);
+    assert.strictEqual((await call('GET', '/ai/config')).providers.filter((x) => x.provider === 'chatgpt').length, 2);
   });
 
   await step('Đóng profile giữa chừng → việc dừng; xoá việc', async () => {

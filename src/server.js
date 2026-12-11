@@ -261,6 +261,10 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
   app.post('/api/ai/test', wrap(() => agent.testKey()));
   const pidOk = (req) => { if (!/^[a-f0-9]{8}$/.test(req.params.pid)) throw httpError(400, 'id khoá không hợp lệ'); return req.params.pid; };
   app.post('/api/ai/providers', wrap((req) => agent.addProvider(req.body)));
+  app.post('/api/ai/chatgpt/login', wrap(() => agent.chatgptLoginStart()));
+  const loginId = (req) => { if (!/^[a-f0-9]{12}$/.test(req.params.lid)) throw httpError(400, 'id không hợp lệ'); return req.params.lid; };
+  app.get('/api/ai/chatgpt/login/:lid', wrap((req) => agent.chatgptLoginStatus(loginId(req))));
+  app.delete('/api/ai/chatgpt/login/:lid', wrap((req) => agent.chatgptLoginCancel(loginId(req))));
   app.post('/api/ai/providers/order', wrap((req) => agent.orderProviders(req.body.ids)));
   app.put('/api/ai/providers/:pid', wrap((req) => agent.updateProvider(pidOk(req), req.body)));
   app.delete('/api/ai/providers/:pid', wrap((req) => agent.removeProvider(pidOk(req))));

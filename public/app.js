@@ -984,7 +984,7 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
 
     const [label, cls] = AI_STATUS[t.status] || [t.status, ''];
     $('#ai-title').textContent = t.title;
-    $('#ai-meta').textContent = `${t.profileName} · ${t.ai} · ${t.steps} bước · chi phí ước tính ${usd(t.costUsd)}${t.provider === 'gemini' ? ' (gói miễn phí: 0)' : ''}`;
+    $('#ai-meta').textContent = `${t.profileName} · ${t.ai} · ${t.steps} bước · chi phí ước tính ${usd(t.costUsd)}${t.provider === 'gemini' ? ' (gói miễn phí: 0)' : t.provider === 'chatgpt' ? ' (tính vào gói ChatGPT)' : ''}`;
     const st = $('#ai-status'); st.textContent = label; st.className = 'ai-status ' + cls;
     const active = t.status === 'running' || t.status === 'waiting';
     $('#btn-ai-stop').hidden = !active;
@@ -1137,6 +1137,39 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
     $('#ai-add-models').innerHTML = t.models.map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join('');
     $('#ai-add-model').value = t.defaultModel;
   }
+  // ----- đăng nhập ChatGPT bằng mã thiết bị -----
+  const gpt = { id: null, timer: null };
+  function gptLoginStop() { clearTimeout(gpt.timer); gpt.id = null; $('#ai-gpt-login').hidden = true; $('#btn-ai-gpt-login').disabled = false; }
+  async function gptLoginPoll() {
+    if (!gpt.id) return;
+    let r;
+    try { r = await api('GET', `/ai/chatgpt/login/${gpt.id}`); } catch (e) { toast(e.message, 'err'); return gptLoginStop(); }
+    if (r.status === 'pending') { gpt.timer = setTimeout(gptLoginPoll, 2000); return; }
+    gptLoginStop();
+    if (r.status === 'done') {
+      toast(`Đã đăng nhập ${r.provider.name} ✔`, 'ok');
+      await loadAi();
+      api('POST', `/ai/providers/${r.provider.id}/test`).then(() => toast(`${r.provider.name}: dùng được ✔`, 'ok'), (e) => toast(`${r.provider.name}: thử chưa được — ${e.message}`, 'warn'));
+    } else toast(r.error || 'Đăng nhập ChatGPT không thành công', 'err');
+  }
+  $('#btn-ai-gpt-login').addEventListener('click', async () => {
+    const btn = $('#btn-ai-gpt-login');
+    btn.disabled = true;
+    try {
+      const r = await api('POST', '/ai/chatgpt/login');
+      gpt.id = r.id;
+      $('#ai-gpt-code').textContent = r.userCode;
+      $('#ai-gpt-url').href = r.verifyUrl;
+      $('#ai-gpt-url').textContent = r.verifyUrl.replace(/^https:\/\//, '');
+      $('#ai-gpt-state').textContent = `Đang chờ bạn xác nhận… (mã hết hạn lúc ${new Date(r.expiresAt).toLocaleTimeString('vi-VN')})`;
+      $('#ai-gpt-login').hidden = false;
+      window.open(r.verifyUrl, '_blank', 'noopener');
+      gpt.timer = setTimeout(gptLoginPoll, 2000);
+    } catch (e) { toast(e.message, 'err'); btn.disabled = false; }
+  });
+  $('#btn-ai-gpt-cancel').addEventListener('click', () => { if (gpt.id) api('DELETE', `/ai/chatgpt/login/${gpt.id}`).catch(() => {}); gptLoginStop(); });
+  $('#btn-ai-gpt-copy').addEventListener('click', () => { navigator.clipboard.writeText($('#ai-gpt-code').textContent).then(() => toast('Đã chép mã', 'ok'), () => {}); });
+
   $('#ai-add-provider').addEventListener('change', aiAddProviderChanged);
   $('#ai-add').addEventListener('toggle', () => { if ($('#ai-add').open) aiAddProviderChanged(); });
   $('#btn-ai-add').addEventListener('click', async () => {

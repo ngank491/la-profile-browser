@@ -18,7 +18,7 @@ Dùng để quản lý các tài khoản mạng xã hội và shop **của chín
 npm install
 node src/cli.js --data ./data            # http://127.0.0.1:47800/#token=...
 xvfb-run -a node src/cli.js --data ./data # trên server Linux không có màn hình
-npm test                                  # 113 bước: toàn luồng, đồng bộ 2 máy, fingerprint, cập nhật, ShardX, quản trị hub, trợ lý AI (headless)
+npm test                                  # 116 bước: toàn luồng, đồng bộ 2 máy, fingerprint, cập nhật, ShardX, quản trị hub, trợ lý AI (headless)
 npm run dist:win                          # đóng gói zip Windows -> dist/
 ```
 
@@ -165,6 +165,7 @@ Tab **🤖 Trợ lý AI**: giao việc bằng tiếng Việt, AI (Claude, ChatGP
   - Khoá được mã hoá bằng `secret.key`, không đồng bộ lên hub.
   - Claude: khoá tạo ở [platform.claude.com](https://platform.claude.com/settings/keys); app luôn gọi `https://api.anthropic.com`.
   - ChatGPT (từ 0.6.2): khoá API OpenAI tạo ở [platform.openai.com](https://platform.openai.com/api-keys), trả theo mức dùng (không phải gói ChatGPT Plus). App gọi `https://api.openai.com/v1/chat/completions` với function calling.
+  - ChatGPT đăng nhập (từ 0.6.3, giống LA Video Studio): nút **🔑 Đăng nhập ChatGPT** hiện mã thiết bị, mở auth.openai.com/codex/device để xác nhận. Dùng lượt của gói Plus/Pro, không tốn tiền theo token. Đăng nhập nhiều tài khoản để xoay vòng khi một tài khoản hết lượt. Token được mã hoá, tự làm mới khi hết hạn. Đây là cách OpenAI dành cho Codex (gọi `chatgpt.com/backend-api/codex/responses`), không phải API chính thức, nên OpenAI có thể thay đổi. Model mặc định `gpt-6-luna`, giống Video Studio.
   - Gemini: khoá tạo ở [aistudio.google.com](https://aistudio.google.com/apikey); app gọi `https://generativelanguage.googleapis.com` (REST, `x-goog-api-key`). Có gói miễn phí giới hạn lượt/ngày. Ở gói miễn phí Google có thể dùng dữ liệu gửi lên.
   - **Tự chuyển khoá:**
     - Chưa gọi được lần nào mà khoá lỗi (sai khoá, hết lượt 429, máy chủ lỗi, mất mạng) → sang khoá bật kế tiếp, kể cả khác hãng.
@@ -191,6 +192,7 @@ Tab **🤖 Trợ lý AI**: giao việc bằng tiếng Việt, AI (Claude, ChatGP
 - **API:**
   - `GET/PUT /api/ai/config`, `POST /api/ai/test`
   - `POST /api/ai/providers`, `PUT|DELETE /api/ai/providers/:pid`, `POST /api/ai/providers/:pid/test`, `GET /api/ai/providers/:pid/models`, `POST /api/ai/providers/order`
+  - `POST /api/ai/chatgpt/login` (trả mã thiết bị), `GET|DELETE /api/ai/chatgpt/login/:id`
   - Giao việc với `providerId` (mặc định là khoá bật đầu tiên)
   - `GET/POST /api/ai/tasks`, `GET /api/ai/tasks/:id?since=n`
   - `POST /api/ai/tasks/:id/{message,stop,approve}`, `DELETE /api/ai/tasks/:id`
@@ -201,7 +203,7 @@ Tab **🤖 Trợ lý AI**: giao việc bằng tiếng Việt, AI (Claude, ChatGP
 2. ✅ Sync hub: đồng bộ giữa nhiều máy, mã hoá đầu-cuối, khoá profile, xử lý xung đột.
 3. ✅ Nút cập nhật phần mềm (0.4.0).
 4. 🧪 Lõi ShardX tuỳ chọn (0.5.0, bản thử).
-5. ✅ Trợ lý AI giai đoạn 1 (0.6.0): giao việc cho một profile, hỏi duyệt, giới hạn bước/chi phí. 0.6.1: thêm Google Gemini, danh sách khoá AI tự chuyển khi lỗi. 0.6.2: thêm ChatGPT (khoá API OpenAI).
+5. ✅ Trợ lý AI giai đoạn 1 (0.6.0): giao việc cho một profile, hỏi duyệt, giới hạn bước/chi phí. 0.6.1: thêm Google Gemini, danh sách khoá AI tự chuyển khi lỗi. 0.6.2: thêm ChatGPT (khoá API OpenAI). 0.6.3: đăng nhập tài khoản ChatGPT.
 6. Trợ lý AI giai đoạn 2: việc mẫu, chạy qua nhiều profile, hẹn giờ.
 7. Chế độ server: chạy trên VM Linux (Xvfb + noVNC) để điều khiển từ xa.
 

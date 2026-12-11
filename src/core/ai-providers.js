@@ -29,6 +29,15 @@ const PROVIDERS = {
     checkKey: (k) => /^[A-Za-z0-9._-]{30,200}$/.test(k),
     keyHelp: 'Khoá Gemini lấy ở Google AI Studio (thường bắt đầu bằng AIza)',
   },
+  chatgpt: {
+    label: 'ChatGPT đăng nhập',
+    keyPage: 'https://auth.openai.com/codex/device',
+    defaultModel: 'gpt-6-luna',
+    models: [['gpt-6-luna', 'GPT-6 Luna — như LA Video Studio']],
+    login: true,
+    checkKey: () => false,
+    keyHelp: 'Đăng nhập bằng tài khoản ChatGPT (gói Plus/Pro…), không cần khoá API',
+  },
   openai: {
     label: 'OpenAI ChatGPT',
     keyPage: 'https://platform.openai.com/api-keys',

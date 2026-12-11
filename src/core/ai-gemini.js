@@ -73,4 +73,7 @@ const OPENAI_TOOLS = DECLARATIONS.map((d) => ({
   function: { name: d.name, description: d.description, parameters: d.parameters ? toJsonSchema(d.parameters) : { type: 'object', properties: {} } },
 }));
 
-module.exports = { DECLARATIONS, MAP, OPENAI_TOOLS };
+// Dạng công cụ của Responses API (ChatGPT đăng nhập).
+const RESPONSES_TOOLS = OPENAI_TOOLS.map((x) => ({ type: 'function', name: x.function.name, description: x.function.description, parameters: x.function.parameters, strict: false }));
+
+module.exports = { DECLARATIONS, MAP, OPENAI_TOOLS, RESPONSES_TOOLS };
