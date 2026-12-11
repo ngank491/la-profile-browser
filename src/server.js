@@ -10,12 +10,13 @@ const { checkProxy, parseProxyLines } = require('./core/net');
 const { SyncClient } = require('./core/sync');
 const { Updater } = require('./core/updater');
 const { ShardX } = require('./core/shardx');
+const { AgentManager } = require('./core/agent');
 const PKG_VERSION = require('../package.json').version;
 
 const DEFAULT_PORT = 47800;
 
 // installer: do vỏ Electron cung cấp (Windows) để cài bản cập nhật; chế độ server không có => chỉ báo phiên bản.
-async function createApp({ dataDir, headless = false, version = PKG_VERSION, installer = null }) {
+async function createApp({ dataDir, headless = false, version = PKG_VERSION, installer = null, anthropicBaseURL }) {
   const store = await Store.open(dataDir);
   let token = store.getSetting('apiToken');
   if (!token) {
@@ -30,6 +31,7 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
   sync.start();
   const updater = new Updater({ store, dataDir, currentVersion: version, installer });
   updater.start();
+  const agent = new AgentManager({ store, launcher, baseURL: anthropicBaseURL });
 
   const app = express();
   app.disable('x-powered-by');
@@ -253,9 +255,21 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
   app.post('/api/update/install', wrap(() => updater.install()));
   app.post('/api/update/dismiss', wrap(() => { updater.dismissResult(); return updater.status(); }));
 
+  // ---------- trợ lý AI ----------
+  app.get('/api/ai/config', wrap(() => agent.config()));
+  app.put('/api/ai/config', wrap((req) => agent.setConfig(req.body)));
+  app.post('/api/ai/test', wrap(() => agent.testKey()));
+  app.get('/api/ai/tasks', wrap(() => agent.list()));
+  app.post('/api/ai/tasks', wrap((req) => agent.start(req.body)));
+  app.get('/api/ai/tasks/:id', wrap((req) => agent.get(req.params.id, Number(req.query.since) || 0)));
+  app.post('/api/ai/tasks/:id/message', wrap((req) => agent.message(req.params.id, req.body.text)));
+  app.post('/api/ai/tasks/:id/stop', wrap((req) => agent.stop(req.params.id)));
+  app.post('/api/ai/tasks/:id/approve', wrap((req) => agent.approve(req.params.id, String(req.body.approvalId || ''), req.body.ok === true)));
+  app.delete('/api/ai/tasks/:id', wrap((req) => agent.remove(req.params.id)));
+
   app.use('/api', (req, res) => res.status(404).json({ error: 'Không có API này' }));
 
-  return { app, store, launcher, sync, updater, shardx, token };
+  return { app, store, launcher, sync, updater, shardx, agent, token };
 }
 
 // Khởi động HTTP server; nếu cổng mặc định bận thì lấy cổng ngẫu nhiên.

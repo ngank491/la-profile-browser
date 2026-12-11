@@ -1,5 +1,5 @@
 <h1 align="center">LA Profile Browser</h1>
-<p align="center"><b>Quản lý nhiều profile trình duyệt cách ly</b> · proxy riêng · fingerprint nhất quán · đồng bộ nhiều máy · giao diện tiếng Việt</p>
+<p align="center"><b>Quản lý nhiều profile trình duyệt cách ly</b> · proxy riêng · fingerprint nhất quán · đồng bộ nhiều máy · trợ lý AI · giao diện tiếng Việt</p>
 <p align="center"><a href="../../releases/latest"><b>⬇️ Tải bản Windows</b></a> · Phát triển bởi <a href="https://linhanhdigital.com">Linh Anh Digital</a></p>
 
 Quản lý nhiều profile trình duyệt cách ly nhau. Mỗi profile có:
@@ -18,7 +18,7 @@ Dùng để quản lý các tài khoản mạng xã hội và shop **của chín
 npm install
 node src/cli.js --data ./data            # http://127.0.0.1:47800/#token=...
 xvfb-run -a node src/cli.js --data ./data # trên server Linux không có màn hình
-npm test                                  # 94 bước: toàn luồng, đồng bộ 2 máy, fingerprint, cập nhật, ShardX, quản trị hub (headless)
+npm test                                  # 106 bước: toàn luồng, đồng bộ 2 máy, fingerprint, cập nhật, ShardX, quản trị hub, trợ lý AI (headless)
 npm run dist:win                          # đóng gói zip Windows -> dist/
 ```
 
@@ -155,13 +155,36 @@ Mọi request cần header `Authorization: Bearer <token>`. Token xem ở tab **
 
 Xem ví dụ đầy đủ ở `examples/automation.js` (Playwright `connectOverCDP`).
 
+## Trợ lý AI (từ 0.6.0)
+
+Tab **🤖 Trợ lý AI**: giao việc bằng tiếng Việt, AI (Claude) tự mở profile, đọc trang, bấm, gõ, cuộn, chụp màn hình rồi báo lại kết quả. Không cần viết script.
+
+- **Khoá API:** tạo tại [console.anthropic.com](https://console.anthropic.com/settings/keys) (trả theo mức dùng), dán vào *Trợ lý AI → Cài đặt AI*, bấm **Kiểm tra**. Khoá được mã hoá bằng `secret.key`, không đồng bộ lên hub. App luôn gọi `https://api.anthropic.com`.
+- **Model:** Claude Opus 5.5 (mặc định, 4/20 USD mỗi triệu token vào/ra), Sonnet 5.5 (2/10), Haiku 5.5 (0,10/0,50). Mỗi việc hiện chi phí ước tính.
+- **Cách AI thao tác:** bộ công cụ trình duyệt chính thức của Claude (`browser_toolset_20260801`, driver trong `src/core/ai-browser.js` chạy trên Playwright của profile). Tắt hẳn `javascript_exec`, `file_upload`, `read_console`, `read_network`: AI chỉ làm như người dùng, không chạy mã tuỳ ý trong trang. Chỉ mở địa chỉ `http(s)`.
+- **Hỏi duyệt:**
+  - AI phải gọi `request_approval` trước thao tác gửi ra ngoài: gửi tin, đăng bài, bình luận, thích, theo dõi, xoá, đặt hàng, thanh toán.
+  - Thêm một lớp chặn độc lập của app: bấm vào nút có chữ như *Gửi, Đăng, Xoá, Thanh toán, Mua, Xác nhận…* hoặc nhấn Enter trong ô soạn tin thì app tự dừng hỏi.
+  - Có chế độ "hỏi mọi lần bấm/gõ".
+- **Giới hạn:** số bước và chi phí tối đa mỗi việc (mặc định 40 bước / 1 USD); nút **Dừng** cắt ngang ngay; đóng profile thì việc dừng. Có thể nhắn tiếp trong cùng việc.
+- **Lưu ý:**
+  - Nội dung trang AI đọc (chữ, ảnh chụp) được gửi tới Anthropic.
+  - AI không giải CAPTCHA, không vượt bước xác minh, không tạo tài khoản hàng loạt.
+  - Khi AI điều khiển, trang có thể nhận ra trình duyệt đang bị tự động hoá. Với lõi ShardX cũng vậy, vì AI phải nối CDP vào trang.
+- **API:**
+  - `GET/PUT /api/ai/config`, `POST /api/ai/test`
+  - `GET/POST /api/ai/tasks`, `GET /api/ai/tasks/:id?since=n`
+  - `POST /api/ai/tasks/:id/{message,stop,approve}`, `DELETE /api/ai/tasks/:id`
+
 ## Lộ trình
 
 1. ✅ MVP: profile, proxy, fingerprint, API, bản Windows.
 2. ✅ Sync hub: đồng bộ giữa nhiều máy, mã hoá đầu-cuối, khoá profile, xử lý xung đột.
 3. ✅ Nút cập nhật phần mềm (0.4.0).
 4. 🧪 Lõi ShardX tuỳ chọn (0.5.0, bản thử).
-5. Chế độ server: chạy trên VM Linux (Xvfb + noVNC) để điều khiển từ xa.
+5. ✅ Trợ lý AI giai đoạn 1 (0.6.0): giao việc cho một profile, hỏi duyệt, giới hạn bước/chi phí.
+6. Trợ lý AI giai đoạn 2: việc mẫu, chạy qua nhiều profile, hẹn giờ.
+7. Chế độ server: chạy trên VM Linux (Xvfb + noVNC) để điều khiển từ xa.
 
 ## ⚖️ Giấy phép
 

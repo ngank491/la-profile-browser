@@ -74,6 +74,7 @@
     if (t.dataset.tab === 'proxies') loadProxies();
     if (t.dataset.tab === 'settings') { loadSettings(); loadSync(); loadUpdate(); loadShardx(); }
     if (t.dataset.tab === 'about') loadAbout();
+    if (t.dataset.tab === 'ai') loadAi();
   }));
 
   // ---------------- giới thiệu ----------------
@@ -877,7 +878,206 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
 
   // ---------------- khởi động + cập nhật trạng thái ----------------
   if (!token) askToken(); else { refreshAll(); loadSync(); loadUpdate(); }
-  setInterval(() => { if (!document.hidden && token) { loadSync(); loadUpdate(); } }, 10000);
+
+  // ---------------- trợ lý AI ----------------
+  const ai = { cfg: null, tasks: [], cur: null, next: 0, poll: null, pendingId: null, status: null };
+  const AI_STATUS = { running: ['Đang làm…', 'run'], waiting: ['Chờ bạn duyệt', 'wait'], idle: ['Xong', 'ok'], stopped: ['Đã dừng', 'stop'], error: ['Lỗi', 'err'] };
+  const usd = (n) => (n < 0.01 ? '<0,01' : n.toFixed(2).replace('.', ',')) + ' USD';
+  const aiText = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>');
+
+  async function loadAi() {
+    try { ai.cfg = await api('GET', '/ai/config'); } catch (e) { toast(e.message, 'err'); return; }
+    await loadProfiles().catch(() => {});
+    const sel = $('#ai-profile');
+    const cur = sel.value;
+    sel.innerHTML = state.profiles.length
+      ? state.profiles.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}${p.running ? ' — đang mở' : ''}</option>`).join('')
+      : '<option value="">— chưa có profile —</option>';
+    if (cur && state.profiles.some((p) => p.id === cur)) sel.value = cur;
+    const mopts = ai.cfg.models.map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('');
+    const mSel = $('#ai-model'); const mv = mSel.value;
+    mSel.innerHTML = mopts; mSel.value = mv || ai.cfg.model;
+    $('#ai-def-model').innerHTML = mopts; $('#ai-def-model').value = ai.cfg.model;
+    $('#ai-effort').value = ai.cfg.effort;
+    $('#ai-approval').value = ai.cfg.approval;
+    $('#ai-max-steps').value = ai.cfg.maxSteps;
+    $('#ai-max-cost').value = ai.cfg.maxCostUsd;
+    $('#ai-key').value = '';
+    $('#ai-key').placeholder = ai.cfg.hasKey ? `Đã lưu ${ai.cfg.keyHint} — nhập khoá mới để thay` : 'sk-ant-…';
+    $('#ai-key-state').textContent = ai.cfg.hasKey ? '· đã có khoá' : '· chưa có khoá';
+    $('#ai-nokey').hidden = ai.cfg.hasKey;
+    if (!ai.cfg.hasKey) $('#ai-settings').open = true;
+    await loadAiTasks();
+  }
+
+  async function loadAiTasks() {
+    try { ai.tasks = await api('GET', '/ai/tasks'); } catch { return; }
+    const box = $('#ai-tasks');
+    box.innerHTML = ai.tasks.length ? ai.tasks.map((t) => {
+      const [label, cls] = AI_STATUS[t.status] || [t.status, ''];
+      return `<button class="ai-task ${t.id === ai.cur ? 'active' : ''}" data-id="${esc(t.id)}">
+        <span class="ai-dot ${cls}" title="${esc(label)}"></span>
+        <span class="ai-task-t">${esc(t.title)}</span>
+        <span class="muted small">${esc(t.profileName)} · ${esc(label)} · ${usd(t.costUsd)}</span></button>`;
+    }).join('') : '<p class="muted small">Chưa có việc nào.</p>';
+    aiBadge();
+  }
+  function aiBadge() {
+    const waiting = ai.tasks.some((t) => t.status === 'waiting');
+    const tab = $$('.tab').find((t) => t.dataset.tab === 'ai');
+    tab.textContent = waiting ? '🤖 Trợ lý AI ⚠' : '🤖 Trợ lý AI';
+    tab.classList.toggle('attn', waiting);
+  }
+  $('#ai-tasks').addEventListener('click', (e) => {
+    const b = e.target.closest('.ai-task');
+    if (b) openAiTask(b.dataset.id);
+  });
+
+  function openAiTask(id) {
+    ai.cur = id; ai.next = 0; ai.pendingId = null; ai.status = null;
+    $('#ai-log').innerHTML = '';
+    $('#ai-live').hidden = true;
+    $('#ai-empty').hidden = true;
+    $('#ai-view').hidden = false;
+    $$('.ai-task').forEach((b) => b.classList.toggle('active', b.dataset.id === id));
+    clearTimeout(ai.poll);
+    pollAiTask();
+  }
+
+  function renderAiEvent(ev) {
+    const d = document.createElement('div');
+    d.className = 'ev ev-' + ev.type;
+    switch (ev.type) {
+      case 'user': d.innerHTML = aiText(ev.text); break;
+      case 'assistant': d.innerHTML = aiText(ev.text); break;
+      case 'action': d.textContent = '• ' + ev.text; break;
+      case 'screenshot':
+        if (ev.img) d.innerHTML = `<img class="ai-thumb" src="data:image/jpeg;base64,${ev.img}" alt="Ảnh AI đã xem" title="Bấm để phóng to">`;
+        else d.textContent = '• (ảnh AI đã xem)';
+        break;
+      case 'ask': d.innerHTML = `⚠ <b>Xin phép:</b> ${esc(ev.text)}`; break;
+      default: d.textContent = ev.text;
+    }
+    return d;
+  }
+
+  async function pollAiTask() {
+    const id = ai.cur;
+    if (!id) return;
+    let t;
+    try { t = await api('GET', `/ai/tasks/${id}?since=${ai.next}`); } catch (e) {
+      if (e.status === 404) { ai.cur = null; $('#ai-view').hidden = true; $('#ai-empty').hidden = false; loadAiTasks(); return; }
+      ai.poll = setTimeout(pollAiTask, 3000); return;
+    }
+    if (id !== ai.cur) return;
+    const log = $('#ai-log');
+    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    log.querySelector('.ev-typing')?.remove();
+    for (const ev of t.events) log.appendChild(renderAiEvent(ev));
+    ai.next = t.next;
+    if (t.events.length && atBottom) log.scrollTop = log.scrollHeight;
+    log.querySelector('.ev-typing')?.remove();
+    if (t.status === 'running') {
+      const d = document.createElement('div'); d.className = 'ev ev-typing'; d.textContent = 'AI đang làm…'; log.appendChild(d);
+    }
+
+    const [label, cls] = AI_STATUS[t.status] || [t.status, ''];
+    $('#ai-title').textContent = t.title;
+    $('#ai-meta').textContent = `${t.profileName} · ${t.model.replace('claude-', '').replace(/-(\d)-(\d)$/, ' $1.$2')} · ${t.steps} bước · chi phí ước tính ${usd(t.costUsd)}`;
+    const st = $('#ai-status'); st.textContent = label; st.className = 'ai-status ' + cls;
+    const active = t.status === 'running' || t.status === 'waiting';
+    $('#btn-ai-stop').hidden = !active;
+    $('#btn-ai-del').hidden = active;
+    $('#ai-reply-text').disabled = active;
+    $('#ai-reply-text').placeholder = active ? 'Chờ AI làm xong hoặc bấm Dừng để nhắn…' : 'Nhắn tiếp cho AI (trả lời câu hỏi, giao thêm việc)…';
+    const ap = $('#ai-approve');
+    if (t.pending) {
+      ap.hidden = false;
+      if (ai.pendingId !== t.pending.id) {
+        ai.pendingId = t.pending.id;
+        $('#ai-approve-title').textContent = t.pending.title;
+        const det = $('#ai-approve-detail');
+        det.hidden = !t.pending.detail; det.textContent = t.pending.detail || '';
+        if (document.hidden || $('#tab-ai').hidden) toast('AI đang chờ bạn duyệt một thao tác', 'warn');
+      }
+    } else { ap.hidden = true; ai.pendingId = null; }
+    if (t.live && t.live.img) {
+      $('#ai-live').hidden = false;
+      $('#ai-live-img').src = 'data:image/jpeg;base64,' + t.live.img;
+      $('#ai-live-cap').textContent = `Màn hình lúc ${new Date(t.live.at).toLocaleTimeString('vi-VN')} · ${t.live.url}`;
+    }
+    if (ai.status !== t.status) { ai.status = t.status; loadAiTasks(); }
+    if (active) ai.poll = setTimeout(pollAiTask, t.status === 'waiting' ? 1500 : 800);
+  }
+
+  $('#btn-ai-start').addEventListener('click', async () => {
+    const profileId = $('#ai-profile').value;
+    const prompt = $('#ai-prompt').value.trim();
+    if (!profileId) return toast('Chưa có profile — tạo profile trước', 'err');
+    if (!prompt) return toast('Nhập việc cần làm', 'err');
+    try {
+      const t = await api('POST', '/ai/tasks', { profileId, prompt, model: $('#ai-model').value });
+      $('#ai-prompt').value = '';
+      await loadAiTasks();
+      openAiTask(t.id);
+    } catch (e) { toast(e.message, 'err'); if (/khoá API/.test(e.message)) $('#ai-settings').open = true; }
+  });
+  $('#ai-prompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('#btn-ai-start').click(); });
+  $('#btn-ai-stop').addEventListener('click', async () => {
+    try { await api('POST', `/ai/tasks/${ai.cur}/stop`); clearTimeout(ai.poll); pollAiTask(); } catch (e) { toast(e.message, 'err'); }
+  });
+  $('#btn-ai-del').addEventListener('click', async () => {
+    try { await api('DELETE', `/ai/tasks/${ai.cur}`); ai.cur = null; $('#ai-view').hidden = true; $('#ai-empty').hidden = false; loadAiTasks(); } catch (e) { toast(e.message, 'err'); }
+  });
+  async function aiApprove(ok) {
+    if (!ai.pendingId) return;
+    try { await api('POST', `/ai/tasks/${ai.cur}/approve`, { approvalId: ai.pendingId, ok }); } catch (e) { toast(e.message, 'err'); }
+    $('#ai-approve').hidden = true;
+    clearTimeout(ai.poll); pollAiTask();
+  }
+  $('#btn-ai-yes').addEventListener('click', () => aiApprove(true));
+  $('#btn-ai-no').addEventListener('click', () => aiApprove(false));
+  $('#ai-reply').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = $('#ai-reply-text').value.trim();
+    if (!text || !ai.cur) return;
+    try { await api('POST', `/ai/tasks/${ai.cur}/message`, { text }); $('#ai-reply-text').value = ''; clearTimeout(ai.poll); pollAiTask(); } catch (err) { toast(err.message, 'err'); }
+  });
+  $('#ai-log').addEventListener('click', (e) => {
+    const img = e.target.closest('.ai-thumb');
+    if (img) { $('#dlg-shot-img').src = img.src; $('#dlg-shot').showModal(); }
+  });
+  $('#ai-live-img').addEventListener('click', () => { $('#dlg-shot-img').src = $('#ai-live-img').src; $('#dlg-shot').showModal(); });
+
+  function aiSettingsBody() {
+    const b = {
+      model: $('#ai-def-model').value, effort: $('#ai-effort').value, approval: $('#ai-approval').value,
+      maxSteps: Number($('#ai-max-steps').value), maxCostUsd: Number($('#ai-max-cost').value),
+    };
+    const k = $('#ai-key').value.trim();
+    if (k) b.apiKey = k;
+    return b;
+  }
+  $('#btn-ai-save').addEventListener('click', async () => {
+    try { await api('PUT', '/ai/config', aiSettingsBody()); toast('Đã lưu cài đặt AI', 'ok'); $('#ai-model').value = ''; loadAi(); } catch (e) { toast(e.message, 'err'); }
+  });
+  $('#btn-ai-test').addEventListener('click', async () => {
+    const btn = $('#btn-ai-test');
+    btn.disabled = true; btn.textContent = 'Đang thử…';
+    try {
+      if ($('#ai-key').value.trim()) await api('PUT', '/ai/config', aiSettingsBody());
+      await api('POST', '/ai/test');
+      toast('Khoá API dùng được ✔', 'ok');
+      loadAi();
+    } catch (e) { toast(e.message, 'err'); }
+    finally { btn.disabled = false; btn.textContent = 'Kiểm tra'; }
+  });
+  $('#btn-ai-delkey').addEventListener('click', async () => {
+    if (!confirm('Xoá khoá API Anthropic khỏi máy này?')) return;
+    try { await api('PUT', '/ai/config', { apiKey: '' }); toast('Đã xoá khoá', 'ok'); loadAi(); } catch (e) { toast(e.message, 'err'); }
+  });
+
+  setInterval(() => { if (!document.hidden && token) { loadSync(); loadUpdate(); if (ai.tasks.some((t) => t.status === 'running' || t.status === 'waiting')) loadAiTasks(); } }, 10000);
   setInterval(() => {
     if (document.hidden || !token || $('dialog[open]')) return;
     loadProfiles().catch(() => {});

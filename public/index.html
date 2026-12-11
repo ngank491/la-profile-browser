@@ -14,6 +14,7 @@
     <nav class="tabs" role="tablist">
       <button class="tab active" data-tab="profiles" role="tab">Profile</button>
       <button class="tab" data-tab="proxies" role="tab">Proxy</button>
+      <button class="tab" data-tab="ai" role="tab">🤖 Trợ lý AI</button>
       <button class="tab" data-tab="settings" role="tab">Cài đặt &amp; API</button>
       <button class="tab" data-tab="about" role="tab">Giới thiệu</button>
     </nav>
@@ -76,7 +77,91 @@
       </div>
     </section>
 
-    <!-- ================= SETTINGS ================= -->
+    <!-- ================= TRỢ LÝ AI ================= -->
+    <section id="tab-ai" class="panel" hidden>
+      <div class="ai-layout">
+        <aside class="ai-side">
+          <div class="card">
+            <h3>Giao việc cho AI</h3>
+            <label>Profile
+              <select id="ai-profile"></select>
+            </label>
+            <label>Việc cần làm
+              <textarea id="ai-prompt" rows="5" placeholder="Ví dụ: Vào Shopee Seller, xem có bao nhiêu đơn chờ xác nhận và liệt kê tên sản phẩm."></textarea>
+            </label>
+            <label>Model
+              <select id="ai-model"></select>
+            </label>
+            <div class="row"><button class="btn primary" id="btn-ai-start">▶ Giao việc</button></div>
+            <p class="muted small" id="ai-nokey" hidden>Chưa có khoá API — mở <b>Cài đặt AI</b> bên dưới để nhập.</p>
+          </div>
+          <div class="card ai-tasks-card">
+            <h3>Việc gần đây</h3>
+            <div id="ai-tasks" class="ai-tasks"><p class="muted small">Chưa có việc nào.</p></div>
+          </div>
+          <details class="card" id="ai-settings">
+            <summary><b>⚙ Cài đặt AI</b> <span class="muted small" id="ai-key-state"></span></summary>
+            <label>Khoá API Anthropic
+              <div class="row"><input id="ai-key" type="password" autocomplete="off" placeholder="sk-ant-…"><button class="btn small" id="btn-ai-test">Kiểm tra</button></div>
+            </label>
+            <p class="muted small">Tạo khoá tại <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">console.anthropic.com</a> (nạp tiền trả theo mức dùng). Khoá được mã hoá trên máy này, không đồng bộ lên hub.</p>
+            <label>Model mặc định <select id="ai-def-model"></select></label>
+            <label>Mức suy nghĩ
+              <select id="ai-effort"><option value="low">Thấp — nhanh, rẻ</option><option value="medium">Vừa (khuyên dùng)</option><option value="high">Cao — việc khó</option></select>
+            </label>
+            <label>Duyệt trước khi AI thao tác
+              <select id="ai-approval"><option value="sensitive">Chỉ thao tác gửi / đăng / xoá / mua (khuyên dùng)</option><option value="all">Mọi lần bấm, gõ</option></select>
+            </label>
+            <div class="ai-2col">
+              <label>Tối đa số bước / việc <input id="ai-max-steps" type="number" min="5" max="200"></label>
+              <label>Tối đa chi phí / việc (USD) <input id="ai-max-cost" type="number" min="0.05" max="20" step="0.05"></label>
+            </div>
+            <div class="row"><button class="btn primary" id="btn-ai-save">Lưu</button><button class="btn danger" id="btn-ai-delkey">Xoá khoá</button></div>
+            <p class="muted small">Nội dung trang AI đọc (chữ, ảnh chụp màn hình) được gửi tới máy chủ Anthropic để xử lý. Không giao việc trên trang ngân hàng hay có dữ liệu quá nhạy cảm.</p>
+          </details>
+        </aside>
+
+        <div class="ai-main card">
+          <div class="ai-empty" id="ai-empty">
+            <div class="about-logo" aria-hidden="true">AI</div>
+            <h2>Trợ lý AI điều khiển trình duyệt</h2>
+            <p class="muted">Chọn profile, gõ việc cần làm bằng tiếng Việt. AI tự mở profile, đọc trang, bấm và gõ như người dùng, rồi báo lại kết quả.<br>Trước khi <b>gửi tin nhắn, đăng bài, xoá, mua hàng</b>… AI luôn dừng lại hỏi bạn.</p>
+            <p class="muted small">AI không giải CAPTCHA và không vượt bước xác minh — gặp những bước đó nó sẽ nhờ bạn làm. Chỉ dùng cho tài khoản của chính bạn.</p>
+          </div>
+          <div id="ai-view" hidden>
+            <div class="ai-head">
+              <div>
+                <div class="ai-title" id="ai-title"></div>
+                <div class="muted small" id="ai-meta"></div>
+              </div>
+              <span class="spacer"></span>
+              <span class="ai-status" id="ai-status"></span>
+              <button class="btn small danger" id="btn-ai-stop">■ Dừng</button>
+              <button class="btn small ghost" id="btn-ai-del" title="Xoá việc khỏi danh sách">Xoá</button>
+            </div>
+            <div class="ai-approve" id="ai-approve" hidden>
+              <div class="ai-approve-h">⚠ AI xin phép</div>
+              <div class="ai-approve-t" id="ai-approve-title"></div>
+              <pre class="ai-approve-d" id="ai-approve-detail" hidden></pre>
+              <div class="row"><button class="btn primary" id="btn-ai-yes">Đồng ý</button><button class="btn danger" id="btn-ai-no">Từ chối</button></div>
+            </div>
+            <div class="ai-body">
+              <div class="ai-log" id="ai-log"></div>
+              <figure class="ai-live" id="ai-live" hidden>
+                <img id="ai-live-img" alt="Màn hình trình duyệt">
+                <figcaption class="muted small" id="ai-live-cap"></figcaption>
+              </figure>
+            </div>
+            <form class="ai-reply" id="ai-reply">
+              <input id="ai-reply-text" placeholder="Nhắn tiếp cho AI (trả lời câu hỏi, giao thêm việc)…" autocomplete="off">
+              <button class="btn" type="submit">Gửi</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= CÀI ĐẶT ================= -->
     <section id="tab-settings" class="panel" hidden>
       <div class="cards">
         <div class="card">
@@ -348,6 +433,8 @@
       </div>
     </form>
   </dialog>
+
+  <dialog id="dlg-shot" class="dlg-shot"><img id="dlg-shot-img" alt=""><form method="dialog"><button class="btn">Đóng</button></form></dialog>
 
   <dialog id="dlg-token">
     <form method="dialog" id="form-token">
