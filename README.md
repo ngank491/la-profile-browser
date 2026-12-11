@@ -1,11 +1,13 @@
-# LA Profile Browser
+<h1 align="center">LA Profile Browser</h1>
+<p align="center"><b>Quản lý nhiều profile trình duyệt cách ly</b> · proxy riêng · fingerprint nhất quán · đồng bộ nhiều máy · giao diện tiếng Việt</p>
+<p align="center"><a href="../../releases/latest"><b>⬇️ Tải bản Windows</b></a> · Phát triển bởi <a href="https://linhanhdigital.com">Linh Anh Digital</a></p>
 
 Quản lý nhiều profile trình duyệt cách ly nhau. Mỗi profile có:
 - cookie, localStorage, cache, extension và phiên đăng nhập riêng;
 - proxy riêng (không bắt buộc);
 - fingerprint cố định riêng.
 
-Dùng để quản lý các tài khoản mạng xã hội và shop **của chính mình**, và để kiểm thử web.
+Dùng để quản lý các tài khoản mạng xã hội và shop **của chính mình**, bảo vệ quyền riêng tư và kiểm thử web.
 
 ## Chạy
 
@@ -160,3 +162,13 @@ Xem ví dụ đầy đủ ở `examples/automation.js` (Playwright `connectOverC
 3. ✅ Nút cập nhật phần mềm (0.4.0).
 4. 🧪 Lõi ShardX tuỳ chọn (0.5.0, bản thử).
 5. Chế độ server: chạy trên VM Linux (Xvfb + noVNC) để điều khiển từ xa.
+
+## ⚖️ Giấy phép
+
+- **Mã nguồn**: [MIT](LICENSE) — tự do dùng, sửa, phân phối, chỉ cần giữ ghi công.
+- `src/vendor/shardx-sdk/` là mã của ShardBrowser theo giấy phép MIT riêng (xem file LICENSE trong thư mục đó). **Lõi ShardX** không nằm trong repo; người dùng tự tải trong app và phải tuân theo giấy phép đóng mã của nhóm ShardBrowser.
+- **Tên và logo LA Profile Browser / Linh Anh Digital** là dấu hiệu nhận diện của Linh Anh Digital, không thuộc giấy phép MIT: không dùng để giới thiệu sản phẩm khác như thể do Linh Anh Digital làm ra.
+
+---
+
+Ý tưởng & phát triển: **Linh Anh Digital** · [linhanhdigital.com](https://linhanhdigital.com) · 📞 0328 083 886 · ✉️ linhanhdigital@gmail.com

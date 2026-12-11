@@ -15,6 +15,7 @@
       <button class="tab active" data-tab="profiles" role="tab">Profile</button>
       <button class="tab" data-tab="proxies" role="tab">Proxy</button>
       <button class="tab" data-tab="settings" role="tab">Cài đặt &amp; API</button>
+      <button class="tab" data-tab="about" role="tab">Giới thiệu</button>
     </nav>
     <div class="topstats"><button class="btn small update-pill" id="update-pill" hidden></button><span class="syncpill" id="sync-pill" hidden></span><span id="stat-running">0</span> đang mở / <span id="stat-total">0</span> profile
       <button class="btn small ghost" id="btn-stop-all" title="Đóng mọi profile đang mở">Đóng tất cả</button>
@@ -155,7 +156,64 @@
         </div>
       </div>
     </section>
+    <!-- ================= GIỚI THIỆU ================= -->
+    <section id="tab-about" class="panel about" hidden>
+      <div class="card about-hero">
+        <div class="about-logo" aria-hidden="true">LA</div>
+        <div class="about-main">
+          <h2>LA Profile Browser</h2>
+          <div class="muted" id="about-version">Phiên bản — · Windows 10/11 · Phát triển bởi Linh Anh Digital</div>
+          <p>Quản lý nhiều profile trình duyệt cách ly nhau trong một phần mềm: mỗi profile có cookie, phiên đăng nhập, proxy và fingerprint riêng; đồng bộ giữa nhiều máy, có API tự động hoá. Giao diện tiếng Việt, miễn phí, mã nguồn mở và tự cập nhật từ GitHub.</p>
+          <div class="row wrap">
+            <button class="btn primary" id="btn-about-update">🔄 Kiểm tra bản mới</button>
+            <a class="btn" href="https://github.com/ngank491/la-profile-browser" target="_blank" rel="noopener noreferrer">Mã nguồn trên GitHub</a>
+            <a class="btn" href="https://github.com/ngank491/la-profile-browser/releases" target="_blank" rel="noopener noreferrer">Có gì mới</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="about-stats" id="about-stats"></div>
+
+      <h3 class="about-h">Tính năng</h3>
+      <div class="card">
+        <ul class="about-list">
+          <li>🗂 <b>Profile cách ly</b> — mỗi profile một thư mục dữ liệu riêng: cookie, localStorage, extension, phiên đăng nhập không lẫn vào nhau; nhóm, nhãn, ghi chú, tạo hàng loạt.</li>
+          <li>🌐 <b>Proxy riêng từng profile</b> — HTTP/HTTPS/SOCKS4/SOCKS5 có mật khẩu, nhập hàng loạt, kiểm tra IP; múi giờ, ngôn ngữ, vị trí tự khớp theo IP; proxy hỏng thì không mở để không lộ IP thật.</li>
+          <li>🧬 <b>Fingerprint nhất quán</b> — cố định theo từng profile; nhiễu canvas/audio; WebRTC chỉ qua proxy.</li>
+          <li>🧪 <b>Lõi ShardX (tuỳ chọn)</b> — Chromium vá ở mức lõi, giả lập trọn thiết bị từ 220 mẫu thật, không chèn JavaScript.</li>
+          <li>🔄 <b>Đồng bộ nhiều máy</b> — qua sync hub, mã hoá đầu-cuối, mỗi profile chỉ mở trên một máy; trang quản trị hub để xem máy kết nối và cấp/thu hồi token.</li>
+          <li>🤖 <b>API tự động hoá</b> — mở/đóng profile, lấy địa chỉ CDP cho Playwright/Puppeteer.</li>
+          <li>⬆ <b>Tự cập nhật</b> — từ GitHub Releases, kiểm tra chữ ký số trước khi cài.</li>
+        </ul>
+      </div>
+
+      <h3 class="about-h">Đơn vị phát triển</h3>
+      <div class="card creator">
+        <div class="creator-head">
+          <div class="creator-mark" aria-hidden="true">LA</div>
+          <div>
+            <div class="creator-name">Linh Anh Digital</div>
+            <div class="creator-slogan">“Xây nền tảng số – Mở lối tăng trưởng.”</div>
+          </div>
+        </div>
+        <p>LA Profile Browser được Linh Anh Digital lên ý tưởng và phát triển, với mong muốn giúp cá nhân và doanh nghiệp quản lý nhiều tài khoản mạng xã hội, gian hàng của chính mình gọn gàng và an toàn hơn. Linh Anh Digital đồng hành cùng cá nhân và doanh nghiệp trong <b>thiết kế website</b>, <b>SEO</b> và <b>Digital Marketing</b>, ứng dụng công nghệ và AI để giải quyết bài toán thực tế.</p>
+        <div class="creator-contacts">
+          <a href="https://linhanhdigital.com" target="_blank" rel="noopener noreferrer">🌐 linhanhdigital.com</a>
+          <a href="tel:0328083886">📞 0328 083 886</a>
+          <a href="https://zalo.me/0328083886" target="_blank" rel="noopener noreferrer">💬 Zalo</a>
+          <a href="mailto:linhanhdigital@gmail.com">✉️ linhanhdigital@gmail.com</a>
+          <a href="https://www.facebook.com/linhanhdigital/" target="_blank" rel="noopener noreferrer">📘 Facebook</a>
+          <a href="https://www.tiktok.com/@linhanhdigital" target="_blank" rel="noopener noreferrer">🎵 TikTok @linhanhdigital</a>
+        </div>
+        <div class="muted small">📍 Kim Ngọc 1, Bắc Tiên Hưng, Hưng Yên · 🕗 Thứ Hai – Thứ Bảy, 8:00 – 17:30</div>
+      </div>
+
+      <h3 class="about-h">Lưu ý</h3>
+      <p class="muted about-note">Phần mềm dùng để quản lý các tài khoản và gian hàng <b>của chính mình</b>, bảo vệ quyền riêng tư và kiểm thử web — không dùng để gian lận, tạo tài khoản giả hàng loạt hay chiếm phiên đăng nhập của người khác. Antidetect không bảo đảm tài khoản không bị khoá: vẫn phải tuân thủ chính sách của từng nền tảng. Dữ liệu profile nằm trên máy này; mật khẩu proxy được mã hoá, dữ liệu đồng bộ được mã hoá trước khi gửi lên hub.</p>
+      <div class="about-foot">© 2026 LA Profile Browser · Ý tưởng &amp; phát triển bởi <a href="https://linhanhdigital.com" target="_blank" rel="noopener noreferrer">Linh Anh Digital</a> · Mã nguồn theo giấy phép MIT</div>
+    </section>
   </main>
+  <footer class="app-credit">Phát triển bởi <a href="https://linhanhdigital.com" target="_blank" rel="noopener noreferrer">Linh Anh Digital</a> · <a href="#" id="link-about">Giới thiệu</a></footer>
 
   <!-- ================= DIALOGS ================= -->
   <dialog id="dlg-profile">

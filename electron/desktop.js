@@ -34,7 +34,7 @@ let win = null;
 let busyWin = null;
 let quitting = false;
 
-const isWeb = (url) => /^https?:\/\//i.test(url);
+const isWeb = (url) => /^(https?:\/\/|mailto:|tel:)/i.test(url); // mở bằng trình duyệt / ứng dụng mặc định
 
 function showBusyWindow() {
   if (busyWin) { busyWin.show(); busyWin.focus(); return; }

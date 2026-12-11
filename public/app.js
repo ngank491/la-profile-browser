@@ -70,9 +70,37 @@
   $$('.tab').forEach((t) => t.addEventListener('click', () => {
     $$('.tab').forEach((x) => x.classList.toggle('active', x === t));
     $$('.panel').forEach((p) => { p.hidden = p.id !== 'tab-' + t.dataset.tab; });
+    document.body.dataset.tab = t.dataset.tab;
     if (t.dataset.tab === 'proxies') loadProxies();
     if (t.dataset.tab === 'settings') { loadSettings(); loadSync(); loadUpdate(); loadShardx(); }
+    if (t.dataset.tab === 'about') loadAbout();
   }));
+
+  // ---------------- giới thiệu ----------------
+  async function loadAbout() {
+    try { if (!upd) upd = await api('GET', '/update'); } catch { /* bỏ qua */ }
+    $('#about-version').textContent = `Phiên bản ${upd ? upd.current : '—'} · Windows 10/11 · Phát triển bởi Linh Anh Digital`;
+    let sx = null;
+    try { sx = await api('GET', '/shardx'); } catch { /* bỏ qua */ }
+    if (!state.proxies.length) await loadProxies().catch(() => {});
+    const running = state.profiles.filter((p) => p.running).length;
+    const stats = [
+      [state.profiles.length, 'profile'], [running, 'đang mở'], [state.proxies.length, 'proxy'],
+      [syncCfg && syncCfg.enabled ? 'Bật' : 'Tắt', 'đồng bộ nhiều máy'], [sx && sx.installed ? 'Đã tải' : 'Chưa tải', 'lõi ShardX'],
+    ];
+    $('#about-stats').innerHTML = stats.map(([v, l]) => `<div><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('');
+  }
+  $('#btn-about-update').addEventListener('click', async () => {
+    try {
+      await api('POST', '/update/dismiss');
+      upd = await api('POST', '/update/check');
+      renderUpdate();
+      loadAbout();
+      if (upd.available) { toast(`Có bản mới ${upd.latest} — bấm "Cập nhật ngay"`, 'ok'); $$('.tab').find((t) => t.dataset.tab === 'settings').click(); }
+      else toast('Đang dùng bản mới nhất', 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  });
+  $('#link-about').addEventListener('click', (e) => { e.preventDefault(); $$('.tab').find((t) => t.dataset.tab === 'about').click(); });
 
   // ---------------- data ----------------
   async function loadProfiles() {

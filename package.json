@@ -1,8 +1,15 @@
 {
   "name": "la-profile-browser",
   "productName": "LA Profile Browser",
-  "version": "0.5.3",
-  "description": "Quản lý nhiều profile trình duyệt cách ly, proxy riêng, fingerprint nhất quán",
+  "version": "0.5.4",
+  "description": "Quản lý nhiều profile trình duyệt cách ly, proxy riêng, fingerprint nhất quán. Bởi Linh Anh Digital.",
+  "author": {
+    "name": "Linh Anh Digital",
+    "email": "linhanhdigital@gmail.com",
+    "url": "https://linhanhdigital.com"
+  },
+  "homepage": "https://github.com/ngank491/la-profile-browser",
+  "license": "MIT",
   "main": "electron/main.js",
   "private": true,
   "scripts": {
@@ -29,6 +36,7 @@
   "build": {
     "appId": "vn.linhanh.profilebrowser",
     "productName": "LA Profile Browser",
+    "copyright": "© 2026 Linh Anh Digital",
     "artifactName": "LA-Profile-Browser-${version}-win-x64.${ext}",
     "directories": {
       "output": "dist"
