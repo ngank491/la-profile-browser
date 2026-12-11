@@ -56,7 +56,12 @@ if (!app.requestSingleInstanceLock()) {
         const { width, height } = screen.getPrimaryDisplay().size;
         require('../src/vendor/shardx-sdk/host').setHostScreenSize(width, height);
       } catch { /* không có màn hình: để lõi dùng màn hình của mẫu */ }
-      core = await createApp({ dataDir, version: app.getVersion(), installer });
+      // Hộp chọn thư mục video cho tab "Đăng video theo lịch"
+      const pickFolder = async () => {
+        const r = await dialog.showOpenDialog(win || undefined, { title: 'Chọn thư mục video', properties: ['openDirectory'] });
+        return r.canceled || !r.filePaths.length ? null : r.filePaths[0];
+      };
+      core = await createApp({ dataDir, version: app.getVersion(), installer, pickFolder });
       httpServer = await listen(core.app, { host: '127.0.0.1', port: DEFAULT_PORT });
     } catch (e) {
       dialog.showErrorBox('Không khởi động được', String((e && e.stack) || e));
@@ -98,6 +103,7 @@ if (!app.requestSingleInstanceLock()) {
     quitting = true;
     // Đóng gọn các profile (kể cả đang mở dở) để Chrome kịp ghi cookie/phiên đăng nhập xuống đĩa.
     await core.launcher.stopAll().catch(() => {});
+    core.posting.stop();
     core.updater.stop();
     if (httpServer) httpServer.close();
     app.exit(0);

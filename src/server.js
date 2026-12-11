@@ -10,12 +10,13 @@ const { checkProxy, parseProxyLines } = require('./core/net');
 const { Updater } = require('./core/updater');
 const { ShardX } = require('./core/shardx');
 const { AgentManager } = require('./core/agent');
+const { PostingManager } = require('./core/posting');
 const PKG_VERSION = require('../package.json').version;
 
 const DEFAULT_PORT = 47800;
 
 // installer: do vỏ Electron cung cấp (Windows) để cài bản cập nhật; chế độ server không có => chỉ báo phiên bản.
-async function createApp({ dataDir, headless = false, version = PKG_VERSION, installer = null, anthropicBaseURL, geminiBaseURL, openaiBaseURL }) {
+async function createApp({ dataDir, headless = false, version = PKG_VERSION, installer = null, anthropicBaseURL, geminiBaseURL, openaiBaseURL, pickFolder = null }) {
   const store = await Store.open(dataDir);
   let token = store.getSetting('apiToken');
   if (!token) {
@@ -27,6 +28,8 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
   const updater = new Updater({ store, dataDir, currentVersion: version, installer });
   updater.start();
   const agent = new AgentManager({ store, launcher, baseURL: anthropicBaseURL, geminiBaseURL, openaiBaseURL });
+  const posting = new PostingManager({ store, launcher, dataDir });
+  posting.start();
 
   const app = express();
   app.disable('x-powered-by');
@@ -237,9 +240,32 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
   app.post('/api/ai/tasks/:id/approve', wrap((req) => agent.approve(req.params.id, String(req.body.approvalId || ''), req.body.ok === true)));
   app.delete('/api/ai/tasks/:id', wrap((req) => agent.remove(req.params.id)));
 
+  // ---------- đăng video theo lịch ----------
+  const cidOk = (req) => { if (!/^[a-f0-9]{8}$/.test(req.params.cid)) throw httpError(400, 'id kênh không hợp lệ'); return req.params.cid; };
+  const jidOk = (req) => { if (!/^[a-f0-9]{12}$/.test(req.params.jid)) throw httpError(400, 'id không hợp lệ'); return req.params.jid; };
+  app.get('/api/posting', wrap(() => posting.overview()));
+  app.put('/api/posting/settings', wrap((req) => posting.setSettings(req.body || {})));
+  app.post('/api/posting/channels', wrap((req) => posting.addChannel(req.body || {})));
+  app.put('/api/posting/channels/:cid', wrap((req) => posting.updateChannel(cidOk(req), req.body || {})));
+  app.delete('/api/posting/channels/:cid', wrap((req) => posting.removeChannel(cidOk(req))));
+  app.post('/api/posting/channels/:cid/scan', wrap((req) => posting.scan(cidOk(req))));
+  app.post('/api/posting/channels/:cid/schedule', wrap((req) => posting.schedule(cidOk(req), (req.body || {}).items)));
+  app.put('/api/posting/jobs/:jid', wrap((req) => posting.updateJob(jidOk(req), req.body || {})));
+  app.post('/api/posting/jobs/:jid/run', wrap((req) => posting.runNow(jidOk(req), { dryRun: !!(req.body || {}).dryRun })));
+  app.post('/api/posting/jobs/:jid/cancel', wrap((req) => posting.cancelJob(jidOk(req))));
+  app.delete('/api/posting/jobs/:jid', wrap((req) => posting.removeJob(jidOk(req))));
+  app.get('/api/posting/jobs/:jid/shot', (req, res) => {
+    try { res.set('cache-control', 'no-store'); res.sendFile(posting.shot(String(req.params.jid))); } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+  });
+  // Hộp chọn thư mục của Windows (chỉ bản desktop); bản chạy server thì gõ đường dẫn.
+  app.post('/api/pick-folder', wrap(async () => {
+    if (!pickFolder) throw httpError(501, 'Chỉ chọn thư mục được ở bản desktop — hãy gõ đường dẫn');
+    return { folder: await pickFolder() };
+  }));
+
   app.use('/api', (req, res) => res.status(404).json({ error: 'Không có API này' }));
 
-  return { app, store, launcher, updater, shardx, agent, token };
+  return { app, store, launcher, updater, shardx, agent, posting, token };
 }
 
 // Khởi động HTTP server; nếu cổng mặc định bận thì lấy cổng ngẫu nhiên.

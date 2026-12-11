@@ -245,3 +245,43 @@ body[data-tab="about"] .app-credit { display: none; }
 .ai-login { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-top: 8px; }
 .ai-login p { margin: 4px 0; }
 .ai-login-code { font-size: 18px; font-weight: 700; letter-spacing: 2px; padding: 2px 8px; }
+
+/* ---------- Đăng video theo lịch ---------- */
+.post-layout { grid-template-columns: 340px minmax(0, 1fr); }
+@media (max-width: 900px) { .post-layout { grid-template-columns: 1fr; } }
+.post-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.post-channels { display: flex; flex-direction: column; gap: 6px; }
+.post-ch { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; cursor: pointer; }
+.post-ch:hover { background: var(--row-hover); }
+.post-ch.active { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.post-ch.off { opacity: .6; }
+.post-ch-name { font-weight: 600; }
+.post-pf { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 99px; color: #fff; background: #555; }
+.post-pf.pf-tiktok { background: #111; box-shadow: inset 0 0 0 1px #25f4ee; }
+.post-pf.pf-youtube { background: #d32f2f; }
+.post-pf.pf-facebook { background: #1877f2; }
+.post-sample { background: var(--chip); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; white-space: pre-wrap; margin: 6px 0; }
+#tab-post .row input { flex: 1; min-width: 0; }
+#tab-post form label, #tab-post details label { display: block; margin-top: 8px; }
+#tab-post form select, #tab-post form > label > input, #tab-post details input { display: block; width: 100%; margin-top: 4px; }
+.post-wrap { margin-top: 8px; max-height: 60vh; }
+.post-table td { vertical-align: top; }
+.post-table tr.dim td { opacity: .65; }
+.post-table input[type="datetime-local"] { font: inherit; padding: 3px 5px; }
+.post-desc { max-width: 280px; white-space: pre-line; color: var(--muted); }
+.post-acts { text-align: right; }
+.nowrap { white-space: nowrap; }
+.err { color: var(--danger); }
+.warn { color: var(--warn); }
+.tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 99px; background: var(--chip); color: var(--text); white-space: nowrap; }
+.tag.tag-run { background: var(--accent); color: var(--accent-text); }
+.tag.tag-ok { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+.tag.tag-err { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.tag.tag-warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.tag.tag-muted { color: var(--muted); }
+#dlg-post-job { width: min(640px, 94vw); }
+.post-job-dlg label { display: block; margin-top: 8px; }
+.post-job-dlg input, .post-job-dlg textarea { display: block; width: 100%; margin-top: 4px; }
+.pj-log { max-height: 180px; overflow: auto; font-size: 12.5px; background: var(--chip); border-radius: 8px; padding: 6px 9px; }
+.pj-shot { display: block; max-width: 100%; margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; }
+.post-table a { color: var(--accent); }

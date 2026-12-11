@@ -15,6 +15,7 @@
       <button class="tab active" data-tab="profiles" role="tab">Profile</button>
       <button class="tab" data-tab="proxies" role="tab">Proxy</button>
       <button class="tab" data-tab="ai" role="tab">🤖 Trợ lý AI</button>
+      <button class="tab" data-tab="post" role="tab">📅 Đăng video</button>
       <button class="tab" data-tab="settings" role="tab">Cài đặt &amp; API</button>
       <button class="tab" data-tab="about" role="tab">Giới thiệu</button>
     </nav>
@@ -74,6 +75,77 @@
           <tbody id="proxy-rows"></tbody>
         </table>
         <div class="empty" id="proxies-empty" hidden>Chưa có proxy. Profile không có proxy sẽ dùng mạng của máy này.</div>
+      </div>
+    </section>
+
+    <!-- ================= ĐĂNG VIDEO THEO LỊCH ================= -->
+    <section id="tab-post" class="panel" hidden>
+      <div class="ai-layout post-layout">
+        <aside class="ai-side">
+          <div class="card">
+            <h3>Kênh đăng</h3>
+            <div id="post-channels" class="post-channels"><p class="muted small">Chưa có kênh nào.</p></div>
+          </div>
+          <div class="card">
+            <h3 id="post-ch-title">＋ Thêm kênh</h3>
+            <form id="post-ch-form" autocomplete="off">
+              <label>Tên kênh <input name="name" maxlength="80" placeholder="vd TikTok Shop A"></label>
+              <label>Profile (đã đăng nhập sẵn tài khoản) <select name="profileId"></select></label>
+              <label>Nền tảng
+                <select name="platform"><option value="tiktok">TikTok</option><option value="facebook">Facebook (thước phim)</option><option value="youtube">YouTube</option></select>
+              </label>
+              <label>Thư mục video
+                <div class="row"><input name="folder" placeholder="D:\Video\Shop A"><button type="button" class="btn small" id="btn-post-pick">Chọn…</button></div>
+              </label>
+              <label>Khung giờ đăng mỗi ngày <input name="slots" placeholder="08:00, 19:30"></label>
+              <label class="post-yt">Chế độ hiển thị YouTube
+                <select name="privacy"><option value="public">Công khai</option><option value="unlisted">Không công khai</option><option value="private">Riêng tư</option></select>
+              </label>
+              <div class="row"><button class="btn primary" type="submit" id="btn-post-ch-save">Thêm kênh</button><button type="button" class="btn ghost" id="btn-post-ch-cancel" hidden>Huỷ sửa</button></div>
+            </form>
+          </div>
+          <details class="card">
+            <summary><b>⚙ Cài đặt đăng</b></summary>
+            <div class="ai-2col">
+              <label>Số profile đăng cùng lúc <input id="post-conc" type="number" min="1" max="10"></label>
+              <label>Chờ tải lên tối đa (phút) <input id="post-upload" type="number" min="5" max="180"></label>
+            </div>
+            <label>Cho phép đăng trễ tối đa (phút) <input id="post-late" type="number" min="0" max="1440"></label>
+            <div class="row"><button class="btn primary" id="btn-post-settings">Lưu</button></div>
+            <p class="muted small">Phần mềm tự giữ lịch: tới giờ thì mở profile, tải video lên, điền mô tả rồi bấm Đăng. <b>Máy và phần mềm phải đang mở lúc tới giờ.</b> Bị trễ quá thời gian trên (máy tắt…) thì video chuyển sang "Lỡ giờ" để bạn tự bấm đăng.</p>
+          </details>
+          <div class="card">
+            <h3>File mô tả</h3>
+            <p class="muted small">Mỗi video <code>abc.mp4</code> kèm file <code>abc.txt</code> cùng tên (UTF-8). Các dòng đầu không bắt buộc:</p>
+            <pre class="post-sample">Tiêu đề: Tên video (YouTube)
+Giờ đăng: 2026-12-20 19:30
+---
+Mô tả, hashtag… #shop #sale</pre>
+            <p class="muted small">Không ghi giờ thì video được xếp lần lượt vào khung giờ trống của kênh. Dùng cho tài khoản của chính bạn; đăng dồn dập hoặc đăng trùng nội dung nhiều tài khoản dễ bị nền tảng hạn chế.</p>
+          </div>
+        </aside>
+
+        <div class="post-main">
+          <div class="card" id="post-scan-card" hidden>
+            <div class="ai-head">
+              <div><div class="ai-title" id="post-scan-title"></div><div class="muted small" id="post-scan-meta"></div></div>
+              <span class="spacer"></span>
+              <button class="btn small" id="btn-post-scan">⟳ Quét thư mục</button>
+              <button class="btn small ghost" id="btn-post-ch-edit">Sửa kênh</button>
+              <button class="btn small danger" id="btn-post-ch-del">Xoá kênh</button>
+            </div>
+            <div id="post-scan"></div>
+          </div>
+          <div class="card">
+            <div class="ai-head">
+              <h3 id="post-jobs-title">Lịch đăng</h3>
+              <span class="spacer"></span>
+              <button class="btn small ghost" id="btn-post-all" hidden>Tất cả kênh</button>
+              <select id="post-filter"><option value="open">Chưa đăng / lỗi</option><option value="done">Đã đăng</option><option value="all">Tất cả</option></select>
+            </div>
+            <div id="post-jobs"><p class="muted small">Chưa có video nào trong lịch.</p></div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -408,6 +480,23 @@
   </dialog>
 
   <dialog id="dlg-shot" class="dlg-shot"><img id="dlg-shot-img" alt=""><form method="dialog"><button class="btn">Đóng</button></form></dialog>
+
+  <dialog id="dlg-post-job">
+    <form method="dialog" class="post-job-dlg">
+      <h2 id="pj-title">Video</h2>
+      <p class="muted small" id="pj-meta"></p>
+      <label>Giờ đăng <input type="datetime-local" id="pj-at"></label>
+      <label class="pj-yt">Tiêu đề (YouTube) <input id="pj-name" maxlength="100"></label>
+      <label>Mô tả <textarea id="pj-desc" rows="6"></textarea></label>
+      <h4>Nhật ký</h4>
+      <div id="pj-log" class="pj-log"></div>
+      <img id="pj-shot" class="pj-shot" alt="Ảnh chụp màn hình lần chạy gần nhất" hidden>
+      <div class="dlg-actions">
+        <button type="button" class="btn" data-close>Đóng</button>
+        <button type="button" class="btn primary" id="btn-pj-save">Lưu</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="dlg-token">
     <form method="dialog" id="form-token">

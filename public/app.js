@@ -75,7 +75,239 @@
     if (t.dataset.tab === 'settings') { loadSettings(); loadUpdate(); loadShardx(); }
     if (t.dataset.tab === 'about') loadAbout();
     if (t.dataset.tab === 'ai') loadAi();
+    if (t.dataset.tab === 'post') loadPost();
   }));
+
+
+  // ---------------- đăng video theo lịch ----------------
+  const post = { data: null, sel: null, editing: null, scan: null };
+  const PJ_STATUS = {
+    scheduled: ['Chờ đăng', 'tag'], running: ['Đang đăng…', 'tag-run'], done: ['Đã đăng', 'tag-ok'],
+    failed: ['Lỗi', 'tag-err'], missed: ['Lỡ giờ', 'tag-warn'], cancelled: ['Đã huỷ', 'tag-muted'],
+  };
+  const fmtWhen = (iso) => { const d = new Date(iso); return d.toLocaleString('vi-VN', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); };
+  const fmtSize = (n) => (n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : (n / 1e6).toFixed(1) + ' MB');
+  // ISO => giá trị cho <input type=datetime-local> theo giờ máy
+  const toLocalInput = (iso) => { const d = new Date(iso); const z = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}T${z(d.getHours())}:${z(d.getMinutes())}`; };
+
+  async function loadPost() {
+    try { post.data = await api('GET', '/posting'); } catch (e) { toast(e.message, 'err'); return; }
+    if (!state.profiles.length) await loadProfiles().catch(() => {});
+    renderPostForm();
+    renderPostChannels();
+    renderPostJobs();
+    const s = post.data.settings;
+    if (document.activeElement?.closest?.('#tab-post details') == null) {
+      $('#post-conc').value = s.concurrency; $('#post-upload').value = s.uploadMinutes; $('#post-late').value = s.lateMinutes;
+    }
+    if (post.sel && !post.data.channels.some((c) => c.id === post.sel)) { post.sel = null; post.scan = null; }
+    renderPostScan();
+  }
+  function renderPostForm() {
+    const f = $('#post-ch-form');
+    const sel = f.profileId;
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">— chọn profile —</option>' + state.profiles.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+    sel.value = cur;
+    $('.post-yt', f).hidden = f.platform.value !== 'youtube';
+  }
+  $('#post-ch-form').platform.addEventListener('change', renderPostForm);
+  function renderPostChannels() {
+    const box = $('#post-channels');
+    if (!post.data.channels.length) { box.innerHTML = '<p class="muted small">Chưa có kênh nào. Thêm kênh ở ô bên dưới: mỗi kênh = một profile đã đăng nhập + một nền tảng + một thư mục video.</p>'; return; }
+    box.innerHTML = post.data.channels.map((c) => `
+      <button class="post-ch ${c.id === post.sel ? 'active' : ''} ${c.enabled === false ? 'off' : ''}" data-cid="${c.id}">
+        <span class="post-pf pf-${c.platform}">${esc(post.data.platforms[c.platform].label)}</span>
+        <span class="post-ch-name">${esc(c.name)}</span>
+        <span class="muted small">${esc(c.profileName)} · ${c.slots.join(', ')}</span>
+        <span class="muted small">${c.scheduled} chờ đăng · ${c.done} đã đăng${c.enabled === false ? ' · <b>đang tạm dừng</b>' : ''}</span>
+      </button>`).join('');
+  }
+  $('#post-channels').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cid]');
+    if (!b) return;
+    post.sel = b.dataset.cid; post.scan = null;
+    renderPostChannels(); renderPostScan(); renderPostJobs();
+    scanPost();
+  });
+  function resetChForm() {
+    post.editing = null;
+    const f = $('#post-ch-form');
+    f.reset(); renderPostForm();
+    $('#post-ch-title').textContent = '＋ Thêm kênh';
+    $('#btn-post-ch-save').textContent = 'Thêm kênh';
+    $('#btn-post-ch-cancel').hidden = true;
+  }
+  $('#btn-post-ch-cancel').addEventListener('click', resetChForm);
+  $('#btn-post-pick').addEventListener('click', async () => {
+    try { const r = await api('POST', '/pick-folder'); if (r.folder) $('#post-ch-form').folder.value = r.folder; } catch (e) { toast(e.message, 'err'); }
+  });
+  $('#post-ch-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const body = { name: f.name.value, profileId: f.profileId.value, platform: f.platform.value, folder: f.folder.value, slots: f.slots.value, privacy: f.privacy.value };
+    try {
+      if (post.editing) { await api('PUT', '/posting/channels/' + post.editing, body); toast('Đã lưu kênh', 'ok'); }
+      else { const c = await api('POST', '/posting/channels', body); post.sel = c.id; toast('Đã thêm kênh — đang quét thư mục', 'ok'); }
+      resetChForm();
+      await loadPost();
+      if (post.sel) scanPost();
+    } catch (err) { toast(err.message, 'err'); }
+  });
+  $('#btn-post-ch-edit').addEventListener('click', () => {
+    const c = post.data.channels.find((x) => x.id === post.sel);
+    if (!c) return;
+    post.editing = c.id;
+    const f = $('#post-ch-form');
+    f.name.value = c.name; f.profileId.value = c.profileId; f.platform.value = c.platform; f.folder.value = c.folder; f.slots.value = c.slots.join(', '); f.privacy.value = c.privacy || 'public';
+    renderPostForm();
+    $('#post-ch-title').textContent = '✎ Sửa kênh ' + c.name;
+    $('#btn-post-ch-save').textContent = 'Lưu kênh';
+    $('#btn-post-ch-cancel').hidden = false;
+    f.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+  $('#btn-post-ch-del').addEventListener('click', async () => {
+    const c = post.data.channels.find((x) => x.id === post.sel);
+    if (!c || !confirm(`Xoá kênh "${c.name}"? Các video chưa đăng của kênh sẽ bị bỏ khỏi lịch (file video không bị xoá).`)) return;
+    try { await api('DELETE', '/posting/channels/' + c.id); post.sel = null; post.scan = null; loadPost(); } catch (e) { toast(e.message, 'err'); }
+  });
+  $('#btn-post-scan').addEventListener('click', () => scanPost());
+  async function scanPost() {
+    if (!post.sel) return;
+    $('#post-scan').innerHTML = '<p class="muted small">Đang quét thư mục…</p>';
+    try { post.scan = await api('POST', `/posting/channels/${post.sel}/scan`); } catch (e) { post.scan = null; $('#post-scan').innerHTML = `<p class="err small">${esc(e.message)}</p>`; return; }
+    renderPostScan();
+  }
+  function renderPostScan() {
+    const card = $('#post-scan-card');
+    const c = post.data && post.data.channels.find((x) => x.id === post.sel);
+    card.hidden = !c;
+    if (!c) return;
+    $('#post-scan-title').textContent = `${post.data.platforms[c.platform].label} · ${c.name}`;
+    $('#post-scan-meta').innerHTML = `Profile <b>${esc(c.profileName)}</b> · thư mục <code>${esc(c.folder)}</code> · khung giờ ${c.slots.join(', ')}
+      · <a href="#" id="post-ch-toggle">${c.enabled === false ? 'Bật lại kênh' : 'Tạm dừng kênh'}</a>`;
+    $('#post-ch-toggle').onclick = async (e) => {
+      e.preventDefault();
+      try { await api('PUT', '/posting/channels/' + c.id, { enabled: c.enabled === false }); loadPost(); } catch (err) { toast(err.message, 'err'); }
+    };
+    if (!post.scan || post.scan.channel.id !== c.id) return;
+    const items = post.scan.items;
+    const fresh = items.filter((x) => !x.existing);
+    if (!items.length) { $('#post-scan').innerHTML = '<p class="muted small">Thư mục chưa có video (.mp4, .mov, .webm…).</p>'; return; }
+    $('#post-scan').innerHTML = `
+      <p class="small">${items.length} video · <b>${fresh.length} video mới</b> chưa có trong lịch${fresh.length ? ' — kiểm tra giờ đăng rồi bấm "Lên lịch"' : ''}.</p>
+      <div class="tablewrap post-wrap"><table class="grid post-table">
+        <thead><tr><th><input type="checkbox" id="post-all" ${fresh.length ? 'checked' : 'disabled'} aria-label="Chọn tất cả"></th><th>Video</th><th>Mô tả</th><th>Giờ đăng</th></tr></thead>
+        <tbody>${items.map((x, i) => `
+          <tr class="${x.existing ? 'dim' : ''}">
+            <td>${x.existing ? '' : `<input type="checkbox" data-i="${i}" checked aria-label="Chọn">`}</td>
+            <td><b>${esc(x.fileName)}</b><div class="muted small">${fmtSize(x.size)}${post.data.platforms[c.platform].needsTitle ? ' · ' + esc(x.title) : ''}</div>
+              ${x.warn && !x.existing ? `<div class="warn small">⚠ ${esc(x.warn)}</div>` : ''}</td>
+            <td class="post-desc small">${x.description ? esc(x.description.slice(0, 160)) + (x.description.length > 160 ? '…' : '') : '<span class="muted">(trống)</span>'}</td>
+            <td>${x.existing ? `<span class="tag ${PJ_STATUS[x.existing.status][1]}">${PJ_STATUS[x.existing.status][0]}</span><div class="muted small">${fmtWhen(x.existing.at)}</div>`
+              : `<input type="datetime-local" data-at="${i}" value="${toLocalInput(x.at)}">${x.fixedTime ? '<div class="muted small">giờ theo file mô tả</div>' : ''}`}</td>
+          </tr>`).join('')}</tbody>
+      </table></div>
+      ${fresh.length ? '<div class="row"><span class="spacer"></span><button class="btn primary" id="btn-post-schedule">📅 Lên lịch các video đã chọn</button></div>' : ''}`;
+    const all = $('#post-all');
+    if (all) all.onchange = () => $$('#post-scan [data-i]').forEach((x) => { x.checked = all.checked; });
+    const b = $('#btn-post-schedule');
+    if (b) b.onclick = async () => {
+      const picked = $$('#post-scan [data-i]').filter((x) => x.checked).map((x) => {
+        const it = items[+x.dataset.i];
+        const v = $(`#post-scan [data-at="${x.dataset.i}"]`).value;
+        return { file: it.file, title: it.title, description: it.description, at: v ? new Date(v).toISOString() : it.at };
+      });
+      if (!picked.length) { toast('Chưa chọn video nào', 'err'); return; }
+      if (picked.some((x) => Date.parse(x.at) < Date.now() - 60000)) { toast('Có video chọn giờ đăng đã qua — sửa lại giờ', 'err'); return; }
+      b.disabled = true;
+      try { const r = await api('POST', `/posting/channels/${c.id}/schedule`, { items: picked }); toast(`Đã lên lịch ${r.created} video`, 'ok'); await loadPost(); scanPost(); } catch (e) { toast(e.message, 'err'); b.disabled = false; }
+    };
+  }
+  $('#post-filter').addEventListener('change', renderPostJobs);
+  function renderPostJobs() {
+    const f = $('#post-filter').value;
+    let jobs = post.data.jobs;
+    if (post.sel) jobs = jobs.filter((j) => j.channelId === post.sel);
+    if (f === 'open') jobs = jobs.filter((j) => !['done', 'cancelled'].includes(j.status));
+    if (f === 'done') jobs = jobs.filter((j) => j.status === 'done').reverse();
+    const box = $('#post-jobs');
+    const ch = post.sel && post.data.channels.find((c) => c.id === post.sel);
+    $('#post-jobs-title').textContent = ch ? `Lịch đăng · ${ch.name}` : 'Lịch đăng · tất cả kênh';
+    $('#btn-post-all').hidden = !ch;
+    if (!jobs.length) { box.innerHTML = `<p class="muted small">${f === 'done' ? 'Chưa có video nào đã đăng.' : 'Không có video nào đang chờ.'}</p>`; return; }
+    box.innerHTML = `<div class="tablewrap post-wrap"><table class="grid post-table"><thead><tr><th>Giờ đăng</th><th>Video</th><th>Kênh</th><th>Trạng thái</th><th></th></tr></thead><tbody>${jobs.map((j) => {
+      const [label, cls] = PJ_STATUS[j.status];
+      const last = j.log && j.log.length ? j.log[j.log.length - 1].text : '';
+      return `<tr>
+        <td class="nowrap">${fmtWhen(j.status === 'done' ? j.doneAt : j.at)}</td>
+        <td><a href="#" data-open="${j.id}"><b>${esc(j.fileName)}</b></a>${j.url ? ` · <a href="${esc(j.url)}" target="_blank" rel="noopener">xem</a>` : ''}</td>
+        <td><span class="post-pf pf-${j.platform}">${esc(j.platformLabel)}</span> ${esc(j.channelName)}<div class="muted small">${esc(j.profileName)}</div></td>
+        <td><span class="tag ${cls}">${label}</span>${j.error ? `<div class="err small">${esc(j.error)}</div>` : (j.status === 'running' && last ? `<div class="muted small">${esc(last)}</div>` : '')}</td>
+        <td class="nowrap post-acts">
+          ${['scheduled', 'failed', 'missed'].includes(j.status) ? `<button class="btn small" data-run="${j.id}" title="Đăng ngay bây giờ">▶ Đăng ngay</button>
+            <button class="btn small ghost" data-dry="${j.id}" title="Chạy hết các bước nhưng không bấm Đăng — để kiểm tra profile đã đăng nhập và kịch bản còn khớp giao diện">Chạy thử</button>` : ''}
+          ${j.status === 'running' ? `<button class="btn small danger" data-cancel="${j.id}">Huỷ</button>` : ''}
+          ${['scheduled', 'failed', 'missed'].includes(j.status) ? `<button class="btn small ghost danger" data-cancel="${j.id}" title="Bỏ khỏi lịch">✕</button>` : ''}
+          ${['done', 'cancelled'].includes(j.status) ? `<button class="btn small ghost" data-del="${j.id}" title="Xoá khỏi lịch sử">🗑</button>` : ''}
+        </td></tr>`;
+    }).join('')}</tbody></table></div>`;
+  }
+  $('#post-jobs').addEventListener('click', async (e) => {
+    const t = e.target.closest('[data-open],[data-run],[data-dry],[data-cancel],[data-del]');
+    if (!t) return;
+    e.preventDefault();
+    try {
+      if (t.dataset.open) return openPostJob(t.dataset.open);
+      if (t.dataset.run) {
+        if (!confirm('Đăng video này ngay bây giờ?')) return;
+        await api('POST', `/posting/jobs/${t.dataset.run}/run`, {}); toast('Bắt đầu đăng', 'ok');
+      }
+      if (t.dataset.dry) { await api('POST', `/posting/jobs/${t.dataset.dry}/run`, { dryRun: true }); toast('Đang chạy thử — sẽ dừng trước nút Đăng', 'ok'); }
+      if (t.dataset.cancel) { if (!confirm('Huỷ video này khỏi lịch đăng?')) return; await api('POST', `/posting/jobs/${t.dataset.cancel}/cancel`); }
+      if (t.dataset.del) await api('DELETE', `/posting/jobs/${t.dataset.del}`);
+      loadPost();
+    } catch (err) { toast(err.message, 'err'); }
+  });
+  function openPostJob(id) {
+    const j = post.data.jobs.find((x) => x.id === id);
+    if (!j) return;
+    const d = $('#dlg-post-job');
+    d.dataset.id = id;
+    const editable = ['scheduled', 'failed', 'missed'].includes(j.status);
+    $('#pj-title').textContent = j.fileName;
+    $('#pj-meta').textContent = `${j.platformLabel} · ${j.channelName} · ${j.profileName} · ${PJ_STATUS[j.status][0]}${j.attempts ? ` · đã thử ${j.attempts} lần` : ''}`;
+    $('#pj-at').value = toLocalInput(j.at);
+    $('#pj-name').value = j.title || '';
+    $('#pj-desc').value = j.description || '';
+    $('.pj-yt', d).hidden = j.platform !== 'youtube';
+    ['#pj-at', '#pj-name', '#pj-desc'].forEach((s) => { $(s).disabled = !editable; });
+    $('#btn-pj-save').hidden = !editable;
+    $('#pj-log').innerHTML = (j.log || []).map((l) => `<div><span class="muted">${new Date(l.at).toLocaleTimeString('vi-VN')}</span> ${esc(l.text)}</div>`).join('') || '<span class="muted">Chưa chạy lần nào.</span>';
+    const img = $('#pj-shot');
+    img.hidden = !j.hasShot;
+    if (j.hasShot) {
+      fetch(`/api/posting/jobs/${id}/shot`, { headers: { Authorization: 'Bearer ' + token } }).then((r) => r.blob()).then((b) => { img.src = URL.createObjectURL(b); }).catch(() => { img.hidden = true; });
+    }
+    d.showModal();
+  }
+  $('#btn-pj-save').addEventListener('click', async () => {
+    const d = $('#dlg-post-job');
+    const v = $('#pj-at').value;
+    if (!v) { toast('Chọn giờ đăng', 'err'); return; }
+    try {
+      await api('PUT', '/posting/jobs/' + d.dataset.id, { at: new Date(v).toISOString(), title: $('#pj-name').value, description: $('#pj-desc').value });
+      d.close(); toast('Đã lưu', 'ok'); loadPost();
+    } catch (e) { toast(e.message, 'err'); }
+  });
+  $('#btn-post-settings').addEventListener('click', async () => {
+    try {
+      await api('PUT', '/posting/settings', { concurrency: +$('#post-conc').value, uploadMinutes: +$('#post-upload').value, lateMinutes: +$('#post-late').value });
+      toast('Đã lưu cài đặt đăng', 'ok'); loadPost();
+    } catch (e) { toast(e.message, 'err'); }
+  });
+  $('#btn-post-all').addEventListener('click', () => { post.sel = null; post.scan = null; renderPostChannels(); renderPostScan(); renderPostJobs(); });
+  setInterval(() => { if (!document.hidden && token && !$('#tab-post').hidden && !$('#dlg-post-job').open) loadPost(); }, 5000);
 
   // ---------------- giới thiệu ----------------
   async function loadAbout() {
