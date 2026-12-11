@@ -1,7 +1,7 @@
 {
   "name": "la-profile-browser",
   "productName": "LA Profile Browser",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "Quản lý nhiều profile trình duyệt cách ly, proxy riêng, fingerprint nhất quán",
   "main": "electron/main.js",
   "private": true,

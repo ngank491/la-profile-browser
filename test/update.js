@@ -94,6 +94,59 @@ const step = async (name, fn) => {
     assert.ok(installed && fs.readFileSync(installed.file).equals(body));
     assert.strictEqual(installed.m.version, '0.4.0');
   });
+  await step('Kiểu GitHub Releases: release.json qua chuyển hướng "latest", file tải theo url cố định đã ký', async () => {
+    const gh = path.join(root, 'gh');
+    fs.mkdirSync(path.join(gh, 'v0.5.0'), { recursive: true });
+    const srv2 = http.createServer((req, res) => {
+      const p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+      const m = p.match(/^\/latest\/download\/([^/]+)$/);
+      if (m) { res.statusCode = 302; res.setHeader('location', `/download/v0.5.0/${m[1]}`); return res.end(); }
+      const f = path.join(gh, p.replace(/^\/download\//, ''));
+      if (!f.startsWith(gh) || !fs.existsSync(f)) { res.statusCode = 404; return res.end('nf'); }
+      res.end(fs.readFileSync(f));
+    });
+    await new Promise((r) => srv2.listen(0, '127.0.0.1', r));
+    const origin = `http://127.0.0.1:${srv2.address().port}`;
+    const body = Buffer.from('tgz 0.5.0');
+    const file = 'LA-Profile-Browser-0.5.0-win-x64.tar.gz';
+    fs.writeFileSync(path.join(gh, 'v0.5.0', file), body);
+    const sign = (m) => {
+      const raw = JSON.stringify(m);
+      fs.writeFileSync(path.join(gh, 'v0.5.0', 'release.json'), raw);
+      fs.writeFileSync(path.join(gh, 'v0.5.0', 'release.json.sig'), crypto.sign(null, Buffer.from(raw), privateKey).toString('base64'));
+    };
+    const base = { version: '0.5.0', file, size: body.length, sha512: crypto.createHash('sha512').update(body).digest('base64'), notes: 'gh' };
+    try {
+      store.setSetting('updateUrl', `${origin}/latest/download/`);
+      // url trỏ sang máy chủ khác => từ chối dù chữ ký đúng
+      sign({ ...base, url: `http://127.0.0.2:1/download/v0.5.0/${file}` });
+      const upX = new Updater({ store, dataDir, currentVersion: '0.4.4', pubKey: pubPem, installer: async () => {} });
+      await assert.rejects(upX.check(), /không thuộc máy chủ cập nhật/);
+      sign({ ...base, url: `${origin}/download/v0.5.0/${file}` });
+      let got = null;
+      const upG = new Updater({ store, dataDir, currentVersion: '0.4.4', pubKey: pubPem, installer: async (f, m) => { got = { f, m }; } });
+      const st = await upG.check();
+      assert.strictEqual(st.available, true);
+      assert.strictEqual(st.latest, '0.5.0');
+      await upG.install();
+      assert.strictEqual(fs.readFileSync(got.f, 'utf8'), 'tgz 0.5.0');
+    } finally {
+      srv2.close();
+      store.setSetting('updateUrl', `http://127.0.0.1:${srv.address().port}`);
+    }
+  });
+  await step('Máy còn lưu địa chỉ trang tải LAN cũ => tự chuyển sang GitHub', async () => {
+    const { DEFAULT_URL } = require('../src/core/updater');
+    assert.match(DEFAULT_URL, /^https:\/\/github\.com\/ngank491\/la-profile-browser\/releases\/latest\/download\/$/);
+    const keep = store.getSetting('updateUrl');
+    for (const old of ['http://192.168.1.8:8096/', 'http://192.168.1.8:8096', '']) {
+      store.setSetting('updateUrl', old);
+      assert.strictEqual(new Updater({ store, dataDir, currentVersion: '0.5.3', pubKey: pubPem }).url(), DEFAULT_URL);
+    }
+    store.setSetting('updateUrl', 'http://10.0.0.5:9000');
+    assert.strictEqual(new Updater({ store, dataDir, currentVersion: '0.5.3', pubKey: pubPem }).url(), 'http://10.0.0.5:9000/');
+    store.setSetting('updateUrl', keep);
+  });
   await step('Không có trình cài (chế độ server) => báo không hỗ trợ', async () => {
     const up2 = new Updater({ store, dataDir, currentVersion: '0.3.0', pubKey: pubPem });
     assert.strictEqual((await up2.check()).supported, false);

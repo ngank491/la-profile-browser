@@ -9,14 +9,14 @@ Dùng để quản lý các tài khoản mạng xã hội và shop **của chín
 
 ## Chạy
 
-**Windows (desktop):** giải nén `LA-Profile-Browser-<ver>-win-x64.zip` rồi chạy `LA Profile Browser.exe`. Máy cần có Google Chrome (khuyên dùng vì có codec video H.264/AAC) hoặc Edge. Dữ liệu nằm ở `%LOCALAPPDATA%\LA Profile Browser\` (từ bản 0.3.0; bản cũ ở `%APPDATA%` được tự chuyển sang). Profile bị xoá nằm trong `trash\` 7 ngày rồi mới xoá hẳn.
+**Windows (desktop):** tải `LA-Profile-Browser-<ver>-win-x64.zip` ở [GitHub Releases](https://github.com/ngank491/la-profile-browser/releases/latest), giải nén rồi chạy `LA Profile Browser.exe`. Máy cần có Google Chrome (khuyên dùng vì có codec video H.264/AAC) hoặc Edge. Dữ liệu nằm ở `%LOCALAPPDATA%\LA Profile Browser\` (từ bản 0.3.0; bản cũ ở `%APPDATA%` được tự chuyển sang). Profile bị xoá nằm trong `trash\` 7 ngày rồi mới xoá hẳn.
 
 **Chế độ server / phát triển (Node ≥ 20):**
 ```bash
 npm install
 node src/cli.js --data ./data            # http://127.0.0.1:47800/#token=...
 xvfb-run -a node src/cli.js --data ./data # trên server Linux không có màn hình
-npm test                                  # 58 bước: toàn luồng, đồng bộ 2 máy, fingerprint, cập nhật (headless)
+npm test                                  # 94 bước: toàn luồng, đồng bộ 2 máy, fingerprint, cập nhật, ShardX, quản trị hub (headless)
 npm run dist:win                          # đóng gói zip Windows -> dist/
 ```
 
@@ -75,16 +75,23 @@ Dữ liệu profile ở `%LOCALAPPDATA%` không bị đụng tới. Lần mở s
 
 Không dùng script PowerShell: bản 0.4.0 dùng PowerShell và bị chặn âm thầm trên máy có chính sách công ty hoặc Defender. Nếu app đang chạy thẳng trong file zip (Windows giải nén ra thư mục Temp), app sẽ báo và không cập nhật.
 
-- **Máy chủ cập nhật** mặc định là `http://192.168.1.8:8096/` (trang tải trong LAN), đổi được trong *Cài đặt & API*.
-- **An toàn:** `release.json` được ký bằng khoá Ed25519. Khoá bí mật chỉ nằm trên CT, ở `/home/claude/.config/lapb-release/update-signing-key.pem` — cần sao lưu khoá này; mất khoá thì mọi máy phải cài lại thủ công một lần. App chỉ cài file zip có SHA-512 khớp với `release.json` đã ký, nên bản giả mạo bị từ chối kể cả khi trang tải chạy HTTP.
+- **Máy chủ cập nhật** mặc định là [GitHub Releases](https://github.com/ngank491/la-profile-browser/releases) của repo này (từ 0.5.3; trước đó là trang tải trong LAN `http://192.168.1.8:8096/`, máy nào còn lưu địa chỉ cũ sẽ tự chuyển sang GitHub). Đổi được trong *Cài đặt & API → Máy chủ cập nhật*.
+- **An toàn:** `release.json` được ký bằng khoá Ed25519; app chỉ cài gói có SHA-512 khớp `release.json` đã ký, nên bản giả mạo bị từ chối. Khoá bí mật nằm trong secret `LAPB_SIGNING_KEY` của repo GitHub (bản sao lưu trên máy phát hành cũ). Mất khoá thì mọi máy phải cài lại thủ công một lần; lộ khoá thì phải thay khoá ngay.
 - **Thư mục app** phải ghi được: để ở thư mục riêng (ví dụ `D:\LA Profile Browser`), không để trong `Program Files`. Log cập nhật nằm ở `%LOCALAPPDATA%\LA Profile Browser\update\update.log`.
 
-**Phát hành bản mới** (trên CT):
-```bash
-# 1. tăng "version" trong package.json, commit
-# 2. build + ký + đưa lên trang tải + gắn tag git
-npm run release -- --notes "Mô tả thay đổi"
-```
+### Phát hành bản mới (tự động qua GitHub Actions)
+
+Sửa code ở đâu cũng được (sửa thẳng trên github.com, hoặc trên máy rồi `git push`). **Chỉ khi đổi số `"version"` trong `package.json`** trên nhánh `master` thì GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) mới phát hành:
+1. chạy `npm test`;
+2. build bản Windows (`electron-builder --win zip`);
+3. ký bằng secret `LAPB_SIGNING_KEY` (`scripts/release-github.js`);
+4. tạo Release `v<version>` kèm file zip (cài mới), gói `.tar.gz`, `release.json`, `release.json.sig`.
+
+Các máy đang chạy app thấy nút **⬆ Có bản x.y.z** trong vòng 6 giờ, hoặc ngay khi bấm *Kiểm tra cập nhật*. Test lỗi thì không có Release nào được tạo; xem lỗi ở tab **Actions** của repo.
+
+Ghi chú của bản lấy từ các commit kể từ bản trước, hoặc từ file `docs/release-notes/<version>.md` nếu có.
+
+Cách cũ (build + ký trên máy có khoá, chép lên trang tải riêng) vẫn chạy được: `npm run release -- --notes "..."` (`scripts/release.js`).
 
 ## Đồng bộ nhiều máy (sync hub)
 

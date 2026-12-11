@@ -1,0 +1,74 @@
+# Tự phát hành: mỗi khi "version" trong package.json trên nhánh master đổi số, GitHub Actions chạy test,
+# build bản Windows, ký bằng khoá trong secret LAPB_SIGNING_KEY và tạo GitHub Release v<version>.
+# Các máy đang chạy LA Profile Browser sẽ thấy nút "Có bản mới" (app kiểm tra mỗi 6 giờ và khi mở).
+name: Release
+
+on:
+  push:
+    branches: [master]
+    paths: ['package.json']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Phiên bản
+        id: v
+        run: |
+          v=$(node -p "require('./package.json').version")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" >/dev/null 2>&1; then
+            echo "Release v$v đã có — bỏ qua"
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.v.outputs.skip != '1'
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Cài thư viện
+        if: steps.v.outputs.skip != '1'
+        run: npm ci
+
+      - name: Test
+        if: steps.v.outputs.skip != '1'
+        env:
+          LAPB_NO_SANDBOX: '1'
+        run: npm test
+
+      - name: Build bản Windows
+        if: steps.v.outputs.skip != '1'
+        run: npx electron-builder --win zip --x64 --publish never
+
+      - name: Ký bản cập nhật
+        if: steps.v.outputs.skip != '1'
+        env:
+          LAPB_SIGNING_KEY: ${{ secrets.LAPB_SIGNING_KEY }}
+        run: node scripts/release-github.js
+
+      - name: Tạo GitHub Release
+        if: steps.v.outputs.skip != '1'
+        run: |
+          v='${{ steps.v.outputs.version }}'
+          gh release create "v$v" \
+            "dist/LA-Profile-Browser-$v-win-x64.zip" \
+            "dist/LA-Profile-Browser-$v-win-x64.tar.gz" \
+            dist/release.json dist/release.json.sig \
+            --title "LA Profile Browser $v" --notes-file dist/release-notes.md --target "$GITHUB_SHA"

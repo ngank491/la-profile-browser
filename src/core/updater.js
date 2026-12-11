@@ -1,5 +1,5 @@
 'use strict';
-// Cập nhật phần mềm từ máy chủ (trang tải trong LAN).
+// Cập nhật phần mềm từ GitHub Releases (mặc định) hoặc một máy chủ khác đặt trong Cài đặt.
 //
 // Máy chủ có: release.json (phiên bản, tên file zip, sha512, kích thước, ghi chú)
 //             release.json.sig (chữ ký Ed25519 của đúng nội dung release.json)
@@ -15,7 +15,10 @@ const { pipeline } = require('stream/promises');
 const { httpError } = require('./store');
 const PUBKEY = require('./update-pubkey');
 
-const DEFAULT_URL = 'http://192.168.1.8:8096/';
+// GitHub chuyển .../releases/latest/download/<file> sang file của Release mới nhất.
+const DEFAULT_URL = 'https://github.com/ngank491/la-profile-browser/releases/latest/download/';
+// Trang tải trong LAN dùng tới bản 0.5.2: máy nào còn lưu địa chỉ này thì chuyển sang GitHub.
+const LEGACY_URLS = new Set(['http://192.168.1.8:8096/', 'http://192.168.1.8:8096']);
 const CHECK_EVERY_MS = 6 * 3600 * 1000;
 
 function cmpVersion(a, b) {
@@ -73,7 +76,8 @@ class Updater {
   }
 
   url() {
-    const u = this.store.getSetting('updateUrl', '') || DEFAULT_URL;
+    let u = this.store.getSetting('updateUrl', '') || DEFAULT_URL;
+    if (LEGACY_URLS.has(u)) u = DEFAULT_URL;
     return u.endsWith('/') ? u : `${u}/`;
   }
   setUrl(u) {
@@ -125,6 +129,13 @@ class Updater {
         throw httpError(502, 'release.json thiếu thông tin');
       }
       if (/[\\/]|\.\./.test(m.file)) throw httpError(502, 'Tên file cập nhật không hợp lệ');
+      // url: đường dẫn cố định tới file của đúng Release này (tránh "latest" đổi giữa chừng).
+      // Phải cùng máy chủ với release.json; file vẫn được kiểm tra sha512 đã ký.
+      if (m.url !== undefined) {
+        let u;
+        try { u = new URL(m.url); } catch { throw httpError(502, 'Địa chỉ file cập nhật không hợp lệ'); }
+        if (u.origin !== new URL(this.url()).origin) throw httpError(502, 'Địa chỉ file cập nhật không thuộc máy chủ cập nhật');
+      }
       this.manifest = m;
       Object.assign(this.state, { status: 'idle', latest: m.version, notes: String(m.notes || ''), error: null, lastCheck: new Date().toISOString() });
     } catch (e) {
@@ -150,7 +161,7 @@ class Updater {
     this.state.progress = 0;
     const part = `${file}.part`;
     try {
-      const res = await this._fetch(m.file, { timeoutMs: 60 * 60 * 1000 });
+      const res = await this._fetch(m.url || m.file, { timeoutMs: 60 * 60 * 1000 });
       const hash = crypto.createHash('sha512');
       let got = 0;
       const meter = new Transform({
@@ -200,4 +211,4 @@ class Updater {
   }
 }
 
-module.exports = { Updater, verifyManifest, cmpVersion, DEFAULT_URL };
+module.exports = { Updater, verifyManifest, cmpVersion, DEFAULT_URL, LEGACY_URLS };
