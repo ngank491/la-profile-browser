@@ -230,3 +230,21 @@ body[data-tab="about"] .app-credit { display: none; }
 .dlg-shot { width: min(1280px, calc(100vw - 32px)); padding: 10px; }
 .dlg-shot img { width: 100%; display: block; border-radius: 6px; }
 .dlg-shot form { padding: 10px 0 0; text-align: right; }
+
+/* danh sách khoá AI (0.6.1) */
+.ai-sub { margin: 14px 0 6px; font-size: 14px; }
+.ai-sub .muted { font-weight: 400; }
+.ai-providers { display: flex; flex-direction: column; gap: 8px; }
+.ai-prov { border: 1px solid var(--line, #d8dde6); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.ai-prov.off { opacity: .55; }
+.ai-prov-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ai-prov-main b, .ai-prov-main span { overflow-wrap: anywhere; }
+.ai-prov-act { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.ai-side .ai-prov .ai-prov-on { display: inline-flex; flex-direction: row; align-items: center; gap: 4px; margin: 0 6px 0 0; font-size: 13px; }
+.ai-side .ai-prov .ai-prov-on input { width: auto; margin: 0; }
+.ai-prov-model { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ai-prov-model input { flex: 1 1 160px; min-width: 0; }
+.ai-add { margin-top: 8px; }
+.ai-add > summary { list-style: none; display: inline-block; cursor: pointer; }
+.ai-add > summary::-webkit-details-marker { display: none; }
+.ai-add[open] { border: 1px dashed var(--line, #d8dde6); border-radius: 8px; padding: 8px 10px; }

@@ -16,7 +16,7 @@ const PKG_VERSION = require('../package.json').version;
 const DEFAULT_PORT = 47800;
 
 // installer: do vỏ Electron cung cấp (Windows) để cài bản cập nhật; chế độ server không có => chỉ báo phiên bản.
-async function createApp({ dataDir, headless = false, version = PKG_VERSION, installer = null, anthropicBaseURL }) {
+async function createApp({ dataDir, headless = false, version = PKG_VERSION, installer = null, anthropicBaseURL, geminiBaseURL }) {
   const store = await Store.open(dataDir);
   let token = store.getSetting('apiToken');
   if (!token) {
@@ -31,7 +31,7 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
   sync.start();
   const updater = new Updater({ store, dataDir, currentVersion: version, installer });
   updater.start();
-  const agent = new AgentManager({ store, launcher, baseURL: anthropicBaseURL });
+  const agent = new AgentManager({ store, launcher, baseURL: anthropicBaseURL, geminiBaseURL });
 
   const app = express();
   app.disable('x-powered-by');
@@ -259,6 +259,13 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
   app.get('/api/ai/config', wrap(() => agent.config()));
   app.put('/api/ai/config', wrap((req) => agent.setConfig(req.body)));
   app.post('/api/ai/test', wrap(() => agent.testKey()));
+  const pidOk = (req) => { if (!/^[a-f0-9]{8}$/.test(req.params.pid)) throw httpError(400, 'id khoá không hợp lệ'); return req.params.pid; };
+  app.post('/api/ai/providers', wrap((req) => agent.addProvider(req.body)));
+  app.post('/api/ai/providers/order', wrap((req) => agent.orderProviders(req.body.ids)));
+  app.put('/api/ai/providers/:pid', wrap((req) => agent.updateProvider(pidOk(req), req.body)));
+  app.delete('/api/ai/providers/:pid', wrap((req) => agent.removeProvider(pidOk(req))));
+  app.post('/api/ai/providers/:pid/test', wrap((req) => agent.testProvider(pidOk(req))));
+  app.get('/api/ai/providers/:pid/models', wrap((req) => agent.listProviderModels(pidOk(req))));
   app.get('/api/ai/tasks', wrap(() => agent.list()));
   app.post('/api/ai/tasks', wrap((req) => agent.start(req.body)));
   app.get('/api/ai/tasks/:id', wrap((req) => agent.get(req.params.id, Number(req.query.since) || 0)));

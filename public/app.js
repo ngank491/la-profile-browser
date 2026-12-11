@@ -894,19 +894,20 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
       ? state.profiles.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}${p.running ? ' — đang mở' : ''}</option>`).join('')
       : '<option value="">— chưa có profile —</option>';
     if (cur && state.profiles.some((p) => p.id === cur)) sel.value = cur;
-    const mopts = ai.cfg.models.map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('');
+    const on = ai.cfg.providers.filter((x) => x.enabled);
     const mSel = $('#ai-model'); const mv = mSel.value;
-    mSel.innerHTML = mopts; mSel.value = mv || ai.cfg.model;
-    $('#ai-def-model').innerHTML = mopts; $('#ai-def-model').value = ai.cfg.model;
+    mSel.innerHTML = on.length
+      ? on.map((x, i) => `<option value="${esc(x.id)}">${esc(x.name)}${i === 0 ? ' (mặc định)' : ''}</option>`).join('')
+      : '<option value="">— chưa có khoá AI —</option>';
+    if (mv && on.some((x) => x.id === mv)) mSel.value = mv;
     $('#ai-effort').value = ai.cfg.effort;
     $('#ai-approval').value = ai.cfg.approval;
     $('#ai-max-steps').value = ai.cfg.maxSteps;
     $('#ai-max-cost').value = ai.cfg.maxCostUsd;
-    $('#ai-key').value = '';
-    $('#ai-key').placeholder = ai.cfg.hasKey ? `Đã lưu ${ai.cfg.keyHint} — nhập khoá mới để thay` : 'sk-ant-…';
-    $('#ai-key-state').textContent = ai.cfg.hasKey ? '· đã có khoá' : '· chưa có khoá';
+    renderAiProviders();
+    $('#ai-key-state').textContent = ai.cfg.hasKey ? `· ${on.length} khoá đang bật` : '· chưa có khoá';
     $('#ai-nokey').hidden = ai.cfg.hasKey;
-    if (!ai.cfg.hasKey) $('#ai-settings').open = true;
+    if (!ai.cfg.hasKey) { $('#ai-settings').open = true; $('#ai-add').open = true; aiAddProviderChanged(); }
     await loadAiTasks();
   }
 
@@ -983,7 +984,7 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
 
     const [label, cls] = AI_STATUS[t.status] || [t.status, ''];
     $('#ai-title').textContent = t.title;
-    $('#ai-meta').textContent = `${t.profileName} · ${t.model.replace('claude-', '').replace(/-(\d)-(\d)$/, ' $1.$2')} · ${t.steps} bước · chi phí ước tính ${usd(t.costUsd)}`;
+    $('#ai-meta').textContent = `${t.profileName} · ${t.ai} · ${t.steps} bước · chi phí ước tính ${usd(t.costUsd)}${t.provider === 'gemini' ? ' (gói miễn phí: 0)' : ''}`;
     const st = $('#ai-status'); st.textContent = label; st.className = 'ai-status ' + cls;
     const active = t.status === 'running' || t.status === 'waiting';
     $('#btn-ai-stop').hidden = !active;
@@ -1016,11 +1017,11 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
     if (!profileId) return toast('Chưa có profile — tạo profile trước', 'err');
     if (!prompt) return toast('Nhập việc cần làm', 'err');
     try {
-      const t = await api('POST', '/ai/tasks', { profileId, prompt, model: $('#ai-model').value });
+      const t = await api('POST', '/ai/tasks', { profileId, prompt, providerId: $('#ai-model').value || undefined });
       $('#ai-prompt').value = '';
       await loadAiTasks();
       openAiTask(t.id);
-    } catch (e) { toast(e.message, 'err'); if (/khoá API/.test(e.message)) $('#ai-settings').open = true; }
+    } catch (e) { toast(e.message, 'err'); if (/khoá AI/.test(e.message)) $('#ai-settings').open = true; }
   });
   $('#ai-prompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('#btn-ai-start').click(); });
   $('#btn-ai-stop').addEventListener('click', async () => {
@@ -1050,31 +1051,108 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
   $('#ai-live-img').addEventListener('click', () => { $('#dlg-shot-img').src = $('#ai-live-img').src; $('#dlg-shot').showModal(); });
 
   function aiSettingsBody() {
-    const b = {
-      model: $('#ai-def-model').value, effort: $('#ai-effort').value, approval: $('#ai-approval').value,
+    return {
+      effort: $('#ai-effort').value, approval: $('#ai-approval').value,
       maxSteps: Number($('#ai-max-steps').value), maxCostUsd: Number($('#ai-max-cost').value),
     };
-    const k = $('#ai-key').value.trim();
-    if (k) b.apiKey = k;
-    return b;
   }
   $('#btn-ai-save').addEventListener('click', async () => {
-    try { await api('PUT', '/ai/config', aiSettingsBody()); toast('Đã lưu cài đặt AI', 'ok'); $('#ai-model').value = ''; loadAi(); } catch (e) { toast(e.message, 'err'); }
+    try { await api('PUT', '/ai/config', aiSettingsBody()); toast('Đã lưu cài đặt AI', 'ok'); loadAi(); } catch (e) { toast(e.message, 'err'); }
   });
-  $('#btn-ai-test').addEventListener('click', async () => {
-    const btn = $('#btn-ai-test');
-    btn.disabled = true; btn.textContent = 'Đang thử…';
+
+  // ----- danh sách khoá AI -----
+  function renderAiProviders() {
+    const list = ai.cfg.providers;
+    $('#ai-providers').innerHTML = list.length ? list.map((x, i) => `
+      <div class="ai-prov ${x.enabled ? '' : 'off'}" data-pid="${esc(x.id)}">
+        <div class="ai-prov-main">
+          <b>${i + 1}. ${esc(x.name)}</b>
+          <span class="muted small">${esc(x.providerLabel)} · <code>${esc(x.model)}</code> · ${esc(x.keyHint)}</span>
+        </div>
+        <div class="ai-prov-act">
+          <label class="ai-prov-on" title="Bật / tắt khoá này"><input type="checkbox" data-act="toggle" ${x.enabled ? 'checked' : ''}> Bật</label>
+          <button class="btn small" data-act="test">Thử</button>
+          <button class="btn small ghost" data-act="model">Đổi model</button>
+          <button class="btn small ghost" data-act="up" ${i === 0 ? 'disabled' : ''} title="Ưu tiên hơn">↑</button>
+          <button class="btn small ghost" data-act="down" ${i === list.length - 1 ? 'disabled' : ''} title="Ưu tiên kém hơn">↓</button>
+          <button class="btn small danger" data-act="del">Xoá</button>
+        </div>
+        <div class="ai-prov-model" hidden>
+          <input list="ai-pm-${esc(x.id)}" value="${esc(x.model)}" autocomplete="off"><datalist id="ai-pm-${esc(x.id)}"></datalist>
+          <button class="btn small primary" data-act="savemodel">Lưu model</button>
+          <span class="muted small" data-role="msg"></span>
+        </div>
+      </div>`).join('') : '<p class="muted small">Chưa có khoá nào.</p>';
+  }
+  $('#ai-providers').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn || btn.tagName === 'INPUT') return;
+    const row = btn.closest('.ai-prov');
+    const pid = row.dataset.pid;
+    const x = ai.cfg.providers.find((p) => p.id === pid);
+    const act = btn.dataset.act;
     try {
-      if ($('#ai-key').value.trim()) await api('PUT', '/ai/config', aiSettingsBody());
-      await api('POST', '/ai/test');
-      toast('Khoá API dùng được ✔', 'ok');
-      loadAi();
-    } catch (e) { toast(e.message, 'err'); }
-    finally { btn.disabled = false; btn.textContent = 'Kiểm tra'; }
+      if (act === 'test') {
+        btn.disabled = true; btn.textContent = 'Đang thử…';
+        const r = await api('POST', `/ai/providers/${pid}/test`).finally(() => { btn.disabled = false; btn.textContent = 'Thử'; });
+        toast(`${x.name}: dùng được ✔ (${(r.ms / 1000).toFixed(1).replace('.', ',')} giây)`, 'ok');
+      } else if (act === 'del') {
+        if (!confirm(`Xoá khoá "${x.name}" khỏi máy này?`)) return;
+        await api('DELETE', `/ai/providers/${pid}`); toast('Đã xoá khoá', 'ok'); loadAi();
+      } else if (act === 'up' || act === 'down') {
+        const ids = ai.cfg.providers.map((p) => p.id);
+        const i = ids.indexOf(pid); const j = act === 'up' ? i - 1 : i + 1;
+        [ids[i], ids[j]] = [ids[j], ids[i]];
+        await api('POST', '/ai/providers/order', { ids }); loadAi();
+      } else if (act === 'model') {
+        const box = row.querySelector('.ai-prov-model');
+        box.hidden = !box.hidden;
+        if (box.hidden) return;
+        const msg = box.querySelector('[data-role="msg"]');
+        const dl = box.querySelector('datalist');
+        const sugg = (ai.cfg.providerTypes[x.provider].models || []).map(([id]) => id);
+        dl.innerHTML = sugg.map((m) => `<option value="${esc(m)}">`).join('');
+        msg.textContent = 'Đang lấy danh sách model…';
+        try {
+          const r = await api('GET', `/ai/providers/${pid}/models`);
+          dl.innerHTML = [...new Set([...sugg, ...r.models])].map((m) => `<option value="${esc(m)}">`).join('');
+          msg.textContent = `${r.models.length} model dùng được với khoá này`;
+        } catch (err) { msg.textContent = 'Không lấy được danh sách: ' + err.message; }
+      } else if (act === 'savemodel') {
+        const model = row.querySelector('.ai-prov-model input').value.trim();
+        await api('PUT', `/ai/providers/${pid}`, { model }); toast('Đã đổi model', 'ok'); loadAi();
+      }
+    } catch (err) { toast(err.message, 'err'); }
   });
-  $('#btn-ai-delkey').addEventListener('click', async () => {
-    if (!confirm('Xoá khoá API Anthropic khỏi máy này?')) return;
-    try { await api('PUT', '/ai/config', { apiKey: '' }); toast('Đã xoá khoá', 'ok'); loadAi(); } catch (e) { toast(e.message, 'err'); }
+  $('#ai-providers').addEventListener('change', async (e) => {
+    if (e.target.dataset.act !== 'toggle') return;
+    const pid = e.target.closest('.ai-prov').dataset.pid;
+    try { await api('PUT', `/ai/providers/${pid}`, { enabled: e.target.checked }); loadAi(); } catch (err) { toast(err.message, 'err'); }
+  });
+  function aiAddProviderChanged() {
+    if (!ai.cfg) return;
+    const t = ai.cfg.providerTypes[$('#ai-add-provider').value];
+    $('#ai-add-key').placeholder = $('#ai-add-provider').value === 'gemini' ? 'AIza…' : 'sk-ant-…';
+    $('#ai-add-help').innerHTML = `${esc(t.keyHelp)}. Tạo khoá tại <a href="${esc(t.keyPage)}" target="_blank" rel="noopener noreferrer">${esc(new URL(t.keyPage).host)}</a>.`;
+    $('#ai-add-models').innerHTML = t.models.map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join('');
+    $('#ai-add-model').value = t.defaultModel;
+  }
+  $('#ai-add-provider').addEventListener('change', aiAddProviderChanged);
+  $('#ai-add').addEventListener('toggle', () => { if ($('#ai-add').open) aiAddProviderChanged(); });
+  $('#btn-ai-add').addEventListener('click', async () => {
+    const btn = $('#btn-ai-add');
+    const body = { provider: $('#ai-add-provider').value, key: $('#ai-add-key').value.trim(), model: $('#ai-add-model').value.trim(), label: $('#ai-add-label').value.trim() };
+    if (!body.key) return toast('Dán khoá API vào', 'err');
+    btn.disabled = true; btn.textContent = 'Đang thêm…';
+    try {
+      const x = await api('POST', '/ai/providers', body);
+      $('#ai-add-key').value = ''; $('#ai-add-label').value = '';
+      $('#ai-add').open = false;
+      await loadAi();
+      try { await api('POST', `/ai/providers/${x.id}/test`); toast(`Đã thêm "${x.name}" — khoá dùng được ✔`, 'ok'); }
+      catch (err) { toast(`Đã thêm "${x.name}" nhưng thử chưa được: ${err.message}`, 'warn'); }
+    } catch (e) { toast(e.message, 'err'); }
+    finally { btn.disabled = false; btn.textContent = 'Thêm và thử'; }
   });
 
   setInterval(() => { if (!document.hidden && token) { loadSync(); loadUpdate(); if (ai.tasks.some((t) => t.status === 'running' || t.status === 'waiting')) loadAiTasks(); } }, 10000);

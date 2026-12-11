@@ -7,6 +7,7 @@ const path = require('path');
 const http = require('http');
 const assert = require('assert');
 const { createApp, listen } = require('../src/server');
+const secret = require('../src/core/secret');
 
 const results = [];
 const step = async (name, fn) => {
@@ -15,6 +16,9 @@ const step = async (name, fn) => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const KEY = 'sk-ant-api03-' + 'x'.repeat(40);
+const GKEY_A = 'AIzaSyA' + 'a'.repeat(32);
+const GKEY_B = 'AIzaSyB' + 'b'.repeat(32);
+const GKEY_BAD = 'AIzaSyZ' + 'z'.repeat(32);
 
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>Shop thử</title></head><body>
 <h1>Cửa hàng thử</h1>
@@ -54,6 +58,7 @@ const fake = http.createServer((req, res) => {
   req.on('end', async () => {
     const body = JSON.parse(data || '{}');
     seen.push({ headers: req.headers, body, url: req.url });
+    if (req.url.startsWith('/v1beta/')) return gemini(req, res, body);
     const first = typeof body.messages[0].content === 'string' ? body.messages[0].content : '';
     const key = Object.keys(scenario).find((k) => first.includes(k));
     const turn = body.messages.filter((m) => m.role === 'assistant').length;
@@ -66,6 +71,30 @@ const fake = http.createServer((req, res) => {
   });
 });
 
+// ----- Gemini giả -----
+const gScenario = {};
+const gSeen = [];
+const gmsg = (parts, finishReason = 'STOP') => ({ candidates: [{ content: { role: 'model', parts }, finishReason }], usageMetadata: { promptTokenCount: 2000, candidatesTokenCount: 100, thoughtsTokenCount: 50 } });
+const fcall = (name, args, sig) => ({ functionCall: { name, args }, ...(sig ? { thoughtSignature: sig } : {}) });
+async function gemini(req, res, body) {
+  const key = req.headers['x-goog-api-key'];
+  gSeen.push({ key, url: req.url, body });
+  res.setHeader('content-type', 'application/json');
+  const fail = (status, message, reason) => { res.statusCode = status; res.end(JSON.stringify({ error: { code: status, message, status: reason || 'ERR', details: reason ? [{ reason }] : [] } })); };
+  if (key === GKEY_BAD) return fail(400, 'API key not valid. Please pass a valid API key.', 'API_KEY_INVALID');
+  if (req.method === 'GET') return res.end(JSON.stringify({ models: [{ name: 'models/gemini-3.5-flash', supportedGenerationMethods: ['generateContent'] }, { name: 'models/text-embedding-9', supportedGenerationMethods: ['embedContent'] }, { name: 'models/gemini-3.8-flash', supportedGenerationMethods: ['generateContent', 'countTokens'] }] }));
+  const first = body.contents[0].parts.map((p) => p.text || '').join('');
+  const k = Object.keys(gScenario).find((x) => first.includes(x));
+  const turn = body.contents.filter((c) => c.role === 'model').length;
+  try {
+    const out = k ? await gScenario[k](body, turn, key) : gmsg([{ text: 'OK' }]);
+    if (out.__status) return fail(out.__status, out.message, out.reason);
+    res.end(JSON.stringify(out));
+  } catch (e) { res.end(JSON.stringify(gmsg([{ text: 'LỖI KỊCH BẢN: ' + e.message }]))); }
+}
+const lastParts = (b) => b.contents[b.contents.length - 1].parts;
+const respOf = (b, i = 0) => lastParts(b).filter((p) => p.functionResponse)[i].functionResponse.response;
+
 (async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lapb-ai-'));
   const site = http.createServer((req, res) => { res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(req.url === '/trang2' ? '<h1>Trang 2</h1>' : PAGE); });
@@ -73,7 +102,8 @@ const fake = http.createServer((req, res) => {
   const siteUrl = `http://127.0.0.1:${site.address().port}/`;
   await new Promise((r) => fake.listen(0, '127.0.0.1', r));
 
-  const { app, launcher, token } = await createApp({ dataDir, headless: true, anthropicBaseURL: `http://127.0.0.1:${fake.address().port}` });
+  const fakeURL = `http://127.0.0.1:${fake.address().port}`;
+  const { app, launcher, token, store } = await createApp({ dataDir, headless: true, anthropicBaseURL: fakeURL, geminiBaseURL: fakeURL });
   const srv = await listen(app, { port: 0 });
   const base = `http://127.0.0.1:${srv.address().port}/api`;
   const call = async (method, p, b) => {
@@ -93,24 +123,34 @@ const fake = http.createServer((req, res) => {
   };
 
   let profile;
-  await step('Cài đặt: từ chối khoá sai dạng, lưu khoá đã mã hoá, không trả khoá ra API', async () => {
-    await assert.rejects(call('PUT', '/ai/config', { apiKey: 'abc' }), (e) => e.status === 400);
-    await assert.rejects(call('POST', '/ai/tasks', { profileId: 'aaaaaaaaaaaa', prompt: 'x' }), (e) => e.status === 400 || e.status === 404);
-    const c = await call('PUT', '/ai/config', { apiKey: KEY, model: 'claude-opus-5-5', maxSteps: 30, maxCostUsd: 2 });
+  let claudeId;
+  await step('Cài đặt: chuyển khoá cũ (0.6.0) sang danh sách, khoá mã hoá, không trả khoá ra API', async () => {
+    store.setSetting('ai', { keyEnc: secret.encrypt(store.key, KEY), model: 'claude-opus-5-5', maxSteps: 30 });
+    const c = await call('GET', '/ai/config');
+    assert.strictEqual(c.providers.length, 1);
+    assert.strictEqual(c.providers[0].provider, 'anthropic');
+    assert.strictEqual(c.providers[0].model, 'claude-opus-5-5');
+    assert.strictEqual(c.maxSteps, 30);
     assert.strictEqual(c.hasKey, true);
     assert.ok(!JSON.stringify(c).includes(KEY), 'không lộ khoá');
-    assert.ok(c.keyHint.startsWith('sk-ant-'));
+    assert.ok(c.providers[0].keyHint.startsWith('sk-ant'));
+    assert.ok(c.providerTypes.gemini.keyPage.includes('aistudio.google.com'));
+    claudeId = c.providers[0].id;
+    await assert.rejects(call('POST', '/ai/providers', { provider: 'anthropic', key: 'abc' }), (e) => e.status === 400);
+    await assert.rejects(call('POST', '/ai/providers', { provider: 'openai', key: 'sk-' + 'x'.repeat(40) }), (e) => e.status === 400);
+    await assert.rejects(call('PUT', `/ai/providers/${claudeId}`, { model: 'có dấu cách' }), (e) => e.status === 400);
+    await assert.rejects(call('POST', '/ai/tasks', { profileId: 'aaaaaaaaaaaa', prompt: 'x' }), (e) => e.status === 400 || e.status === 404);
     const raw = fs.readFileSync(path.join(dataDir, 'lapb.sqlite'));
     assert.ok(!raw.includes(Buffer.from(KEY)), 'khoá phải được mã hoá trong DB');
-    await assert.rejects(call('PUT', '/ai/config', { model: 'gpt-5' }), (e) => e.status === 400);
+    await call('PUT', '/ai/config', { maxSteps: 40, maxCostUsd: 2 });
     profile = await call('POST', '/profiles', { name: 'AI thử' });
   });
 
-  await step('Kiểm tra khoá gọi máy chủ AI (Haiku 5.5)', async () => {
-    const r = await call('POST', '/ai/test');
+  await step('Nút Thử khoá Claude gọi đúng model + khoá', async () => {
+    const r = await call('POST', `/ai/providers/${claudeId}/test`);
     assert.strictEqual(r.ok, true);
     const last = seen[seen.length - 1];
-    assert.strictEqual(last.body.model, 'claude-haiku-5-5');
+    assert.strictEqual(last.body.model, 'claude-opus-5-5');
     assert.ok(last.headers['x-api-key'] === KEY || last.headers.authorization === `Bearer ${KEY}`, 'gửi đúng khoá');
   });
 
@@ -256,6 +296,114 @@ const fake = http.createServer((req, res) => {
     const d = await waitFor(t.id, (x) => x.status === 'idle' || x.status === 'error');
     assert.strictEqual(d.status, 'idle', JSON.stringify(d.events.slice(-2)));
     assert.strictEqual(d.events[d.events.length - 1].text, 'KHÔNG FALLBACK');
+  });
+
+  // ===================== Google Gemini =====================
+  let gA, gB, gBad;
+  await step('Gemini: thêm khoá, lấy danh sách model, nút Thử (khoá đúng / khoá sai)', async () => {
+    gA = await call('POST', '/ai/providers', { provider: 'gemini', key: GKEY_A, label: 'Gemini A' });
+    assert.strictEqual(gA.model, 'gemini-3.5-flash');
+    assert.strictEqual(gA.name, 'Gemini A');
+    gB = await call('POST', '/ai/providers', { provider: 'gemini', key: GKEY_B });
+    gBad = await call('POST', '/ai/providers', { provider: 'gemini', key: GKEY_BAD });
+    const m = await call('GET', `/ai/providers/${gA.id}/models`);
+    assert.deepStrictEqual(m.models, ['gemini-3.5-flash', 'gemini-3.8-flash']);
+    const ok = await call('POST', `/ai/providers/${gA.id}/test`);
+    assert.strictEqual(ok.reply, 'OK');
+    assert.strictEqual(gSeen[gSeen.length - 1].key, GKEY_A);
+    assert.ok(gSeen[gSeen.length - 1].url.includes('/v1beta/models/gemini-3.5-flash:generateContent'));
+    await assert.rejects(call('POST', `/ai/providers/${gBad.id}/test`), (e) => e.status === 400 && /Khoá Gemini sai/.test(e.message));
+    const raw = fs.readFileSync(path.join(dataDir, 'lapb.sqlite'));
+    assert.ok(!raw.includes(Buffer.from(GKEY_A)), 'khoá Gemini phải được mã hoá');
+  });
+
+  const grefs = {};
+  gScenario['[G1]'] = (b, turn) => {
+    switch (turn) {
+      case 0:
+        if (!b.systemInstruction || !/LA Profile Browser/.test(b.systemInstruction.parts[0].text)) throw new Error('thiếu systemInstruction');
+        if (!b.tools[0].functionDeclarations.some((d) => d.name === 'request_approval')) throw new Error('thiếu request_approval');
+        return gmsg([{ text: 'Mở trang shop.' }, fcall('navigate', { url: siteUrl }, 'sigA')]);
+      case 1: {
+        const echoed = b.contents[1].parts.find((x) => x.functionCall);
+        if (echoed.thoughtSignature !== 'sigA') throw new Error('không gửi lại thoughtSignature');
+        const r = respOf(b);
+        if (!String(r.output.url).includes('127.0.0.1') || !Array.isArray(r.tabs)) throw new Error('kết quả navigate sai ' + JSON.stringify(r));
+        return gmsg([fcall('read_page', { filter: 'interactive' })]);
+      }
+      case 2: {
+        const tree = respOf(b).output;
+        for (const [k, re] of Object.entries({ msg: /textbox "Soạn tin".*\[(ref_\d+)\]/, gui: /button "Gửi tin nhắn" \[(ref_\d+)\]/ })) {
+          const m = tree.match(re);
+          if (!m) throw new Error(`read_page thiếu ${k}`);
+          grefs[k] = m[1];
+        }
+        return gmsg([fcall('left_click', { ref: grefs.msg }), fcall('type', { text: 'Chào' }), fcall('left_click', { ref: grefs.gui })]);
+      }
+      case 3: {
+        const r3 = respOf(b, 2);
+        if (!/từ chối/.test(r3.error || '')) throw new Error('lần bấm Gửi phải bị từ chối: ' + JSON.stringify(r3));
+        return gmsg([fcall('request_approval', { action: 'Gửi tin nhắn "Chào"', content: 'Chào' })]);
+      }
+      case 4:
+        if (!/ĐÃ ĐỒNG Ý/.test(respOf(b).result)) throw new Error('phải được đồng ý');
+        return gmsg([fcall('left_click', { ref: grefs.gui })]);
+      case 5: return gmsg([fcall('screenshot', {})]);
+      case 6:
+        if (!lastParts(b).some((x) => x.inlineData && x.inlineData.mimeType === 'image/jpeg' && x.inlineData.data.length > 1000)) throw new Error('thiếu ảnh chụp');
+        return gmsg([{ text: 'Gemini: đã gửi lời chào.' }]);
+      default: {
+        const txt = lastParts(b).map((x) => x.text || '').join(' ');
+        return gmsg([{ text: 'Gemini nghe: ' + txt }]);
+      }
+    }
+  };
+  await step('Gemini làm việc: đọc trang, bấm, hỏi duyệt / từ chối / đồng ý, ảnh chụp, giữ thoughtSignature', async () => {
+    await launcher.start(profile.id);
+    const t = await call('POST', '/ai/tasks', { profileId: profile.id, prompt: '[G1] gửi lời chào', providerId: gA.id });
+    assert.strictEqual(t.provider, 'gemini');
+    let d = await waitFor(t.id, (x) => x.status === 'waiting');
+    assert.strictEqual(d.pending.title, 'Bấm "Gửi tin nhắn"');
+    await call('POST', `/ai/tasks/${t.id}/approve`, { approvalId: d.pending.id, ok: false });
+    d = await waitFor(t.id, (x) => x.status === 'waiting' && x.pending.title.startsWith('Gửi tin nhắn'));
+    const page = launcher.running.get(profile.id).context.pages()[0];
+    assert.notStrictEqual(await page.title(), 'SENT');
+    await call('POST', `/ai/tasks/${t.id}/approve`, { approvalId: d.pending.id, ok: true });
+    d = await waitFor(t.id, (x) => x.status === 'idle');
+    assert.strictEqual(await page.title(), 'SENT');
+    assert.strictEqual(d.events[d.events.length - 1].text, 'Gemini: đã gửi lời chào.');
+    assert.ok(d.events.some((e) => e.type === 'screenshot' && e.img));
+    assert.strictEqual(d.steps, 7);
+    assert.ok(d.costUsd > 0.01 && d.costUsd < 0.03, `chi phí ${d.costUsd}`);
+    await call('POST', `/ai/tasks/${t.id}/message`, { text: 'Cảm ơn' });
+    d = await waitFor(t.id, (x) => x.status === 'idle' && /Gemini nghe: Cảm ơn/.test(x.events[x.events.length - 1].text));
+  });
+
+  scenario['[G2]'] = () => msg([{ type: 'text', text: 'CLAUDE TIẾP QUẢN' }], 'end_turn');
+  await step('Khoá đầu danh sách hỏng → tự chuyển sang khoá kế tiếp (khác hãng)', async () => {
+    const c = await call('POST', '/ai/providers/order', { ids: [gBad.id, claudeId, gA.id, gB.id] });
+    assert.deepStrictEqual(c.providers.map((x) => x.id), [gBad.id, claudeId, gA.id, gB.id]);
+    const t = await call('POST', '/ai/tasks', { profileId: profile.id, prompt: '[G2] thử' });
+    const d = await waitFor(t.id, (x) => x.status === 'idle' || x.status === 'error');
+    assert.strictEqual(d.events[d.events.length - 1].text, 'CLAUDE TIẾP QUẢN', JSON.stringify(d.events));
+    assert.ok(d.events.some((e) => e.type === 'info' && /chuyển sang/.test(e.text)));
+    assert.strictEqual(d.provider, 'anthropic');
+  });
+
+  gScenario['[G3]'] = (b, turn, key) => {
+    if (turn === 0) return gmsg([fcall('wait', { seconds: 0 })]);
+    if (key === GKEY_A) return { __status: 429, message: 'Quota exceeded for metric generate_content_free_tier_requests', reason: 'RESOURCE_EXHAUSTED' };
+    return gmsg([{ text: `KHOÁ B TIẾP TỤC (${b.contents.length} lượt)` }]);
+  };
+  await step('Gemini hết lượt giữa chừng → đổi sang khoá Gemini khác cùng model, giữ nguyên lịch sử; tắt khoá', async () => {
+    await call('PUT', `/ai/providers/${gBad.id}`, { enabled: false });
+    await assert.rejects(call('POST', '/ai/tasks', { profileId: profile.id, prompt: 'x', providerId: gBad.id }), (e) => e.status === 400);
+    const t = await call('POST', '/ai/tasks', { profileId: profile.id, prompt: '[G3] chờ', providerId: gA.id });
+    const d = await waitFor(t.id, (x) => x.status === 'idle' || x.status === 'error');
+    assert.strictEqual(d.events[d.events.length - 1].text, 'KHOÁ B TIẾP TỤC (3 lượt)', JSON.stringify(d.events.slice(-3)));
+    assert.ok(d.events.some((e) => e.type === 'info' && /hết lượt/.test(e.text)));
+    await call('DELETE', `/ai/providers/${gBad.id}`);
+    assert.strictEqual((await call('GET', '/ai/config')).providers.length, 3);
   });
 
   await step('Đóng profile giữa chừng → việc dừng; xoá việc', async () => {

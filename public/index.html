@@ -89,11 +89,11 @@
             <label>Việc cần làm
               <textarea id="ai-prompt" rows="5" placeholder="Ví dụ: Vào Shopee Seller, xem có bao nhiêu đơn chờ xác nhận và liệt kê tên sản phẩm."></textarea>
             </label>
-            <label>Model
+            <label>AI dùng
               <select id="ai-model"></select>
             </label>
             <div class="row"><button class="btn primary" id="btn-ai-start">▶ Giao việc</button></div>
-            <p class="muted small" id="ai-nokey" hidden>Chưa có khoá API — mở <b>Cài đặt AI</b> bên dưới để nhập.</p>
+            <p class="muted small" id="ai-nokey" hidden>Chưa có khoá AI — mở <b>Cài đặt AI</b> bên dưới, thêm khoá Claude hoặc Google Gemini.</p>
           </div>
           <div class="card ai-tasks-card">
             <h3>Việc gần đây</h3>
@@ -101,11 +101,22 @@
           </div>
           <details class="card" id="ai-settings">
             <summary><b>⚙ Cài đặt AI</b> <span class="muted small" id="ai-key-state"></span></summary>
-            <label>Khoá API Anthropic
-              <div class="row"><input id="ai-key" type="password" autocomplete="off" placeholder="sk-ant-…"><button class="btn small" id="btn-ai-test">Kiểm tra</button></div>
-            </label>
-            <p class="muted small">Tạo khoá tại <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">console.anthropic.com</a> (nạp tiền trả theo mức dùng). Khoá được mã hoá trên máy này, không đồng bộ lên hub.</p>
-            <label>Model mặc định <select id="ai-def-model"></select></label>
+            <h4 class="ai-sub">Khoá AI <span class="muted small">— dùng theo thứ tự từ trên xuống; khoá lỗi / hết lượt thì tự sang khoá kế tiếp</span></h4>
+            <div id="ai-providers" class="ai-providers"></div>
+            <details class="ai-add" id="ai-add">
+              <summary class="btn small">＋ Thêm khoá AI</summary>
+              <label>Hãng AI
+                <select id="ai-add-provider"><option value="gemini">Google Gemini</option><option value="anthropic">Anthropic Claude</option></select>
+              </label>
+              <label>Khoá API <input id="ai-add-key" type="password" autocomplete="off"></label>
+              <p class="muted small" id="ai-add-help"></p>
+              <label>Model <input id="ai-add-model" list="ai-add-models" autocomplete="off"></label>
+              <datalist id="ai-add-models"></datalist>
+              <label>Tên gợi nhớ (không bắt buộc) <input id="ai-add-label" maxlength="60" placeholder="vd Gemini miễn phí 1"></label>
+              <div class="row"><button class="btn primary small" id="btn-ai-add">Thêm và thử</button></div>
+            </details>
+            <p class="muted small">Gemini có gói miễn phí nhưng giới hạn số lượt mỗi ngày — có thể thêm nhiều khoá Gemini cùng model để tự xoay vòng. Ở gói miễn phí Google có thể dùng dữ liệu gửi lên để cải thiện sản phẩm: không giao việc trên trang có dữ liệu nhạy cảm. Khoá được mã hoá trên máy này, không đồng bộ lên hub.</p>
+            <h4 class="ai-sub">Cách làm việc</h4>
             <label>Mức suy nghĩ
               <select id="ai-effort"><option value="low">Thấp — nhanh, rẻ</option><option value="medium">Vừa (khuyên dùng)</option><option value="high">Cao — việc khó</option></select>
             </label>
@@ -116,8 +127,8 @@
               <label>Tối đa số bước / việc <input id="ai-max-steps" type="number" min="5" max="200"></label>
               <label>Tối đa chi phí / việc (USD) <input id="ai-max-cost" type="number" min="0.05" max="20" step="0.05"></label>
             </div>
-            <div class="row"><button class="btn primary" id="btn-ai-save">Lưu</button><button class="btn danger" id="btn-ai-delkey">Xoá khoá</button></div>
-            <p class="muted small">Nội dung trang AI đọc (chữ, ảnh chụp màn hình) được gửi tới máy chủ Anthropic để xử lý. Không giao việc trên trang ngân hàng hay có dữ liệu quá nhạy cảm.</p>
+            <div class="row"><button class="btn primary" id="btn-ai-save">Lưu</button></div>
+            <p class="muted small">Nội dung trang AI đọc (chữ, ảnh chụp màn hình) được gửi tới máy chủ của hãng AI (Anthropic hoặc Google) để xử lý. Không giao việc trên trang ngân hàng hay có dữ liệu quá nhạy cảm.</p>
           </details>
         </aside>
 
