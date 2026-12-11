@@ -15,7 +15,7 @@
   "scripts": {
     "start": "electron .",
     "server": "node src/cli.js",
-    "test": "node test/smoke.js && node test/sync.js && node test/fingerprint.js && node test/update.js && node test/geo.js && node test/shardx.js && node test/hub-admin.js && node test/ai.js",
+    "test": "node test/smoke.js && node test/fingerprint.js && node test/update.js && node test/geo.js && node test/shardx.js && node test/ai.js",
     "dist:win": "electron-builder --win zip --x64",
     "release": "node scripts/release.js"
   },

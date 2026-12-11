@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS tombstones (
   deleted_at TEXT NOT NULL,
   PRIMARY KEY (kind, id)
 );
+-- sync_state, tombstones, cột pending: dùng cho đồng bộ nhiều máy (đã bỏ từ 0.7.0), giữ để DB cũ mở được.
 CREATE TABLE IF NOT EXISTS sync_state (
   profile_id TEXT PRIMARY KEY,
   version INTEGER NOT NULL DEFAULT 0,
@@ -93,7 +94,6 @@ class Store {
     this.db = db;
     this.file = file;
     this.key = key;
-    this.onChange = null; // gọi khi profile/proxy đổi do người dùng trên máy này (để đẩy lên hub)
     this.clock = 0;
   }
 
@@ -108,8 +108,6 @@ class Store {
     const t = iso ? Date.parse(iso) : NaN;
     if (Number.isFinite(t) && t > this.clock) this.clock = t;
   }
-
-  _changed() { if (this.onChange) { try { this.onChange(); } catch { /* bỏ qua */ } } }
 
   // Ghi nguyên tử: ghi file tạm rồi rename, tránh hỏng DB khi mất điện giữa chừng.
   save() {
@@ -175,7 +173,6 @@ class Store {
       id, String(p.name || '').trim(), type, host, port, String(p.username || ''),
       p.password ? secret.encrypt(this.key, String(p.password)) : '', t, t,
     ]);
-    this._changed();
     return this.getProxy(id);
   }
   updateProxy(id, p) {
@@ -189,7 +186,6 @@ class Store {
       : (p.password ? secret.encrypt(this.key, String(p.password)) : '');
     this.run('UPDATE proxies SET name=?, type=?, host=?, port=?, username=?, password_enc=?, last_check=NULL, updated_at=?, pending=1 WHERE id=?',
       [String(merged.name || ''), type, host, port, String(merged.username || ''), pwEnc, this.stamp(), id]);
-    this._changed();
     return this.getProxy(id);
   }
   setProxyCheck(id, result) { this.run('UPDATE proxies SET last_check = ? WHERE id = ?', [JSON.stringify(result), id]); }
@@ -199,7 +195,6 @@ class Store {
     this.db.run('UPDATE profiles SET proxy_id = NULL, updated_at = ?, pending = 1 WHERE proxy_id = ?', [t, id]);
     this.db.run('DELETE FROM proxies WHERE id = ?', [id]);
     this.run('INSERT OR REPLACE INTO tombstones(kind, id, deleted_at, pending) VALUES(?,?,?,1)', ['proxy', id, t]);
-    this._changed();
   }
 
   // ---------- profiles ----------
@@ -229,7 +224,6 @@ class Store {
       id, name, String(p.group || '').trim(), JSON.stringify(normTags(p.tags)), String(p.notes || ''),
       proxyId, String(p.startUrl || ''), JSON.stringify(fingerprint), t, t,
     ]);
-    this._changed();
     return this.getProfile(id);
   }
   updateProfile(id, p) {
@@ -243,7 +237,6 @@ class Store {
       name, String(m.group || '').trim(), JSON.stringify(normTags(m.tags)), String(m.notes || ''),
       m.proxyId || null, String(m.startUrl || ''), JSON.stringify(m.fingerprint), this.stamp(), id,
     ]);
-    this._changed();
     return this.getProfile(id);
   }
   touchProfile(id) { this.run('UPDATE profiles SET last_opened_at = ? WHERE id = ?', [now(), id]); }
@@ -251,95 +244,6 @@ class Store {
     this.db.run('DELETE FROM profiles WHERE id = ?', [id]);
     this.db.run('DELETE FROM sync_state WHERE profile_id = ?', [id]);
     this.run('INSERT OR REPLACE INTO tombstones(kind, id, deleted_at, pending) VALUES(?,?,?,1)', ['profile', id, this.stamp()]);
-    this._changed();
-  }
-
-  // ---------- đồng bộ: áp bản ghi từ hub (giữ nguyên updated_at của nguồn, không bắn onChange) ----------
-  // Các dòng có pending=1 là thay đổi của máy này chưa lên hub.
-  pendingChanges() {
-    return {
-      profiles: this.all('SELECT * FROM profiles WHERE pending = 1').map((r) => this._profileOut(r)),
-      proxies: this.all('SELECT * FROM proxies WHERE pending = 1').map((r) => this._proxyOut(r, true)),
-      tombstones: this.all('SELECT kind, id, deleted_at FROM tombstones WHERE pending = 1'),
-    };
-  }
-  // Bỏ cờ pending cho các dòng đã đẩy — chỉ khi dòng chưa bị sửa tiếp trong lúc đẩy.
-  markPushed(list) {
-    for (const r of list) {
-      if (r.deleted) this.db.run('UPDATE tombstones SET pending = 0 WHERE kind = ? AND id = ? AND deleted_at = ?', [r.kind, r.id, r.updatedAt]);
-      else this.db.run(`UPDATE ${r.kind === 'profile' ? 'profiles' : 'proxies'} SET pending = 0 WHERE id = ? AND updated_at = ?`, [r.id, r.updatedAt]);
-    }
-    this.save();
-  }
-  markAllPending() {
-    this.db.run('UPDATE profiles SET pending = 1');
-    this.db.run('UPDATE proxies SET pending = 1');
-    this.run('UPDATE tombstones SET pending = 1');
-  }
-  // Đổi sang hub khác: phiên bản cũ không còn ý nghĩa. Giữ cờ dirty (thay đổi chưa đồng bộ vẫn là chưa đồng bộ).
-  resetSyncVersions() {
-    this.run('UPDATE sync_state SET version = 0, conflict = NULL, pending_sha = NULL');
-  }
-  applyRemoteProxy(p) {
-    this.observe(p.updatedAt);
-    const cur = this.one('SELECT updated_at FROM proxies WHERE id = ?', [p.id]);
-    if (cur && cur.updated_at >= p.updatedAt) return false;
-    const tomb = this.one("SELECT deleted_at FROM tombstones WHERE kind='proxy' AND id = ?", [p.id]);
-    if (tomb && tomb.deleted_at >= p.updatedAt) return false;
-    const { type, host, port } = this._validateProxy(p);
-    const pw = p.password ? secret.encrypt(this.key, String(p.password)) : '';
-    this.run(`INSERT INTO proxies(id, name, type, host, port, username, password_enc, created_at, updated_at, pending) VALUES(?,?,?,?,?,?,?,?,?,0)
-      ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, host=excluded.host, port=excluded.port,
-      username=excluded.username, password_enc=excluded.password_enc, updated_at=excluded.updated_at, last_check=NULL, pending=0`,
-    [p.id, String(p.name || ''), type, host, port, String(p.username || ''), pw, p.createdAt || p.updatedAt, p.updatedAt]);
-    return true;
-  }
-  applyRemoteProfile(p) {
-    this.observe(p.updatedAt);
-    const cur = this.one('SELECT updated_at FROM profiles WHERE id = ?', [p.id]);
-    if (cur && cur.updated_at >= p.updatedAt) return false;
-    const tomb = this.one("SELECT deleted_at FROM tombstones WHERE kind='profile' AND id = ?", [p.id]);
-    if (tomb && tomb.deleted_at >= p.updatedAt) return false;
-    if (!p.fingerprint || typeof p.fingerprint !== 'object') throw new Error('bản ghi profile thiếu fingerprint');
-    // proxy có thể chưa về kịp: giữ id, launcher sẽ báo nếu thiếu
-    this.run(`INSERT INTO profiles(id, name, grp, tags, notes, proxy_id, start_url, fingerprint, created_at, updated_at, pending)
-      VALUES(?,?,?,?,?,?,?,?,?,?,0) ON CONFLICT(id) DO UPDATE SET name=excluded.name, grp=excluded.grp, tags=excluded.tags,
-      notes=excluded.notes, proxy_id=excluded.proxy_id, start_url=excluded.start_url, fingerprint=excluded.fingerprint,
-      updated_at=excluded.updated_at, pending=0`,
-    [p.id, String(p.name || 'Profile'), String(p.group || ''), JSON.stringify(normTags(p.tags)), String(p.notes || ''),
-      p.proxyId || null, String(p.startUrl || ''), JSON.stringify(p.fingerprint), p.createdAt || p.updatedAt, p.updatedAt]);
-    return true;
-  }
-  applyRemoteDelete(kind, id, deletedAt) {
-    this.observe(deletedAt);
-    const table = kind === 'profile' ? 'profiles' : 'proxies';
-    const cur = this.one(`SELECT updated_at FROM ${table} WHERE id = ?`, [id]);
-    if (cur && cur.updated_at > deletedAt) return false; // máy này sửa sau khi máy kia xoá => giữ
-    if (kind === 'proxy') this.db.run('UPDATE profiles SET proxy_id = NULL WHERE proxy_id = ?', [id]);
-    if (kind === 'profile') this.db.run('DELETE FROM sync_state WHERE profile_id = ?', [id]);
-    this.db.run(`DELETE FROM ${table} WHERE id = ?`, [id]);
-    const tomb = this.one('SELECT deleted_at FROM tombstones WHERE kind = ? AND id = ?', [kind, id]);
-    if (!tomb || tomb.deleted_at < deletedAt) {
-      this.db.run('INSERT OR REPLACE INTO tombstones(kind, id, deleted_at, pending) VALUES(?,?,?,0)', [kind, id, deletedAt]);
-    }
-    this.save();
-    return !!cur;
-  }
-
-  getSyncState(id) {
-    const r = this.one('SELECT * FROM sync_state WHERE profile_id = ?', [id]);
-    return {
-      version: r ? r.version : 0, dirty: !!(r && r.dirty), conflict: r && r.conflict ? JSON.parse(r.conflict) : null,
-      pendingSha: r ? r.pending_sha || null : null,
-    };
-  }
-  setSyncState(id, patch) {
-    const cur = this.getSyncState(id);
-    const m = { ...cur, ...patch };
-    this.run(`INSERT INTO sync_state(profile_id, version, dirty, conflict, pending_sha) VALUES(?,?,?,?,?)
-      ON CONFLICT(profile_id) DO UPDATE SET version=excluded.version, dirty=excluded.dirty, conflict=excluded.conflict,
-      pending_sha=excluded.pending_sha`,
-    [id, m.version, m.dirty ? 1 : 0, m.conflict ? JSON.stringify(m.conflict) : null, m.pendingSha || null]);
   }
 }
 

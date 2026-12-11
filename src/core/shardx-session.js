@@ -8,7 +8,7 @@
 //   - biết lúc tab đóng (Target.setDiscoverTargets — chỉ nghe, không gắn vào trang),
 //   - đóng gọn (Browser.close).
 // Đối tượng này có cookies() / addCookies() / close() / on('close') giống BrowserContext của Playwright
-// để Launcher và SyncClient dùng chung một cách.
+// để Launcher dùng.
 const http = require('http');
 const { spawn } = require('child_process');
 const { EventEmitter } = require('events');

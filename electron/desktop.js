@@ -31,29 +31,15 @@ if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
 let core = null;
 let httpServer = null;
 let win = null;
-let busyWin = null;
 let quitting = false;
 
 const isWeb = (url) => /^(https?:\/\/|mailto:|tel:)/i.test(url); // mở bằng trình duyệt / ứng dụng mặc định
-
-function showBusyWindow() {
-  if (busyWin) { busyWin.show(); busyWin.focus(); return; }
-  busyWin = new BrowserWindow({
-    width: 460, height: 170, resizable: false, minimizable: true, maximizable: false, closable: false,
-    title: 'LA Profile Browser', autoHideMenuBar: true,
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
-  });
-  const html = `<!doctype html><meta charset="utf-8"><body style="font:15px Segoe UI,sans-serif;padding:22px;margin:0;background:#f6f7f9;color:#1d2330">
-    <b>Đang đồng bộ dữ liệu profile lên hub…</b><p style="color:#667085">Ứng dụng sẽ tự thoát khi xong. Đừng tắt máy lúc này.</p></body>`;
-  busyWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (win) { if (win.isMinimized()) win.restore(); win.focus(); return; }
-    if (quitting) showBusyWindow(); // đang đồng bộ trước khi thoát: cho người dùng biết app chưa treo
+    if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
   });
 
   app.whenReady().then(async () => {
@@ -112,15 +98,8 @@ if (!app.requestSingleInstanceLock()) {
     quitting = true;
     // Đóng gọn các profile (kể cả đang mở dở) để Chrome kịp ghi cookie/phiên đăng nhập xuống đĩa.
     await core.launcher.stopAll().catch(() => {});
-    // Chờ tải dữ liệu profile lên sync hub xong rồi mới thoát (mất mạng thì tối đa 10 phút).
-    if (core.sync.hasPendingWork()) {
-      showBusyWindow();
-      await core.sync.drain().catch(() => {});
-    }
-    core.sync.stop();
     core.updater.stop();
     if (httpServer) httpServer.close();
-    if (busyWin) busyWin.destroy();
     app.exit(0);
   });
 

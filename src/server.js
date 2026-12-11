@@ -7,7 +7,6 @@ const { Store, httpError } = require('./core/store');
 const { Launcher, findBrowser } = require('./core/launcher');
 const fingerprint = require('./core/fingerprint');
 const { checkProxy, parseProxyLines } = require('./core/net');
-const { SyncClient } = require('./core/sync');
 const { Updater } = require('./core/updater');
 const { ShardX } = require('./core/shardx');
 const { AgentManager } = require('./core/agent');
@@ -25,10 +24,6 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
   }
   const shardx = new ShardX({ dataDir });
   const launcher = new Launcher({ store, dataDir, headless, shardx });
-  const sync = new SyncClient({ store, dataDir });
-  sync.launcher = launcher;
-  launcher.sync = sync;
-  sync.start();
   const updater = new Updater({ store, dataDir, currentVersion: version, installer });
   updater.start();
   const agent = new AgentManager({ store, launcher, baseURL: anthropicBaseURL, geminiBaseURL, openaiBaseURL });
@@ -78,13 +73,12 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
     (e) => {
       const status = e.status || 500;
       if (status >= 500) console.error('[api]', req.method, req.path, e);
-      res.status(status).json({ error: e.message, ...(e.lock ? { lock: e.lock } : {}), ...(status === 503 && /hub/.test(e.message) ? { hubOffline: true } : {}) });
+      res.status(status).json({ error: e.message });
     },
   );
 
   const withStatus = (p) => ({
     ...p, running: launcher.status(p.id), busy: launcher.isBusy(p.id),
-    sync: sync.enabled() ? sync.statusFor(p.id) : null,
   });
 
   // ---------- profiles ----------
@@ -159,15 +153,7 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
   }));
 
   // ---------- mở / đóng (cũng là API tự động hoá) ----------
-  // ?force=1: mở dù máy khác đang giữ khoá; ?offline=1: mở không đồng bộ khi hub mất kết nối
-  app.post('/api/profiles/:id/start', wrap((req) => launcher.start(req.params.id, {
-    force: req.query.force === '1' || req.body?.force === true,
-    offline: req.query.offline === '1' || req.body?.offline === true,
-  })));
-  app.post('/api/profiles/:id/sync/resolve', wrap((req) => {
-    if (!sync.enabled()) throw httpError(400, 'Chưa bật đồng bộ');
-    return sync.resolve(req.params.id, req.body.use);
-  }));
+  app.post('/api/profiles/:id/start', wrap((req) => launcher.start(req.params.id)));
   app.post('/api/profiles/:id/stop', wrap(async (req) => ({ stopped: await launcher.stop(req.params.id) })));
   app.get('/api/running', wrap(() => launcher.listRunning()));
   app.post('/api/stop-all', wrap(async () => { await launcher.stopAll(); }));
@@ -220,33 +206,6 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
     }
   }));
 
-  // ---------- đồng bộ nhiều máy ----------
-  app.get('/api/sync', wrap(() => sync.publicConfig()));
-  app.put('/api/sync', wrap((req) => { sync.configure(req.body || {}); return sync.publicConfig(); }));
-  // Đổi khoá khi đã có => các máy khác phải nhập lại mã kết nối, nên bắt buộc xác nhận.
-  app.post('/api/sync/generate-key', wrap((req) => {
-    if (sync.cfg.keyEnc && req.body.replace !== true) throw httpError(400, 'Máy này đã có khoá đồng bộ');
-    sync.generateKey();
-    return sync.publicConfig();
-  }));
-  app.get('/api/sync/connect-code', wrap(() => ({ code: sync.connectCode() })));
-  app.post('/api/sync/connect-code', wrap(async (req) => {
-    sync.useConnectCode(req.body.code, req.body.token);
-    await sync.syncCatalog();
-    return sync.publicConfig();
-  }));
-  app.post('/api/sync/test', wrap(async () => {
-    const t = Date.now();
-    await sync.ping();
-    return { ok: true, ms: Date.now() - t };
-  }));
-  app.post('/api/sync/now', wrap(async () => {
-    if (!sync.enabled()) throw httpError(400, 'Chưa bật đồng bộ');
-    const r = await sync.syncCatalog();
-    await sync.retryDirty();
-    return { ...r, ...sync.publicConfig() };
-  }));
-
   // ---------- cập nhật phần mềm ----------
   app.get('/api/update', wrap(() => updater.status()));
   app.post('/api/update/check', wrap(() => updater.check()));
@@ -280,7 +239,7 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'Không có API này' }));
 
-  return { app, store, launcher, sync, updater, shardx, agent, token };
+  return { app, store, launcher, updater, shardx, agent, token };
 }
 
 // Khởi động HTTP server; nếu cổng mặc định bận thì lấy cổng ngẫu nhiên.

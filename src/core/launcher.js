@@ -88,15 +88,15 @@ class Launcher extends EventEmitter {
   status(id) { return this.running.get(id)?.info || null; }
   listRunning() { return [...this.running.values()].map((r) => r.info); }
 
-  async start(id, opts = {}) {
+  async start(id) {
     if (this.running.has(id)) return this.running.get(id).info;
     if (this.starting.has(id)) return this.starting.get(id);
-    const p = this._start(id, opts).finally(() => this.starting.delete(id));
+    const p = this._start(id).finally(() => this.starting.delete(id));
     this.starting.set(id, p);
     return p;
   }
 
-  async _start(id, opts) {
+  async _start(id) {
     const profile = this.store.getProfile(id);
     if (!profile) throw httpError(404, 'Không tìm thấy profile');
     const useShardx = profile.fingerprint?.engine === 'shardx';
@@ -104,20 +104,10 @@ class Launcher extends EventEmitter {
       throw httpError(400, 'Profile dùng lõi ShardX nhưng máy này chưa tải lõi — vào Cài đặt & API → Lõi ShardX để tải.');
     }
     const executablePath = useShardx ? this.shardx.binaryPath() : findBrowser(this.store.getSetting('browserPath', ''));
-
-    // Đồng bộ: lấy khoá trên hub + tải bản mới nhất nếu máy khác vừa dùng.
-    const useSync = !!(this.sync && this.sync.enabled());
-    const syncInfo = useSync ? await this.sync.beforeStart(id, opts) : null;
-    try {
-      // đọc lại: catalog có thể vừa được cập nhật trong lúc chờ đồng bộ
-      return await this._launch(id, this.store.getProfile(id) || profile, executablePath, syncInfo);
-    } catch (e) {
-      if (useSync) await this.sync.abortStart(id);
-      throw e;
-    }
+    return this._launch(id, profile, executablePath);
   }
 
-  async _launch(id, profile, executablePath, syncInfo) {
+  async _launch(id, profile, executablePath) {
     const fp = profile.fingerprint;
     // 1) Proxy: dựng proxy cục bộ và tra IP thật đi ra ngoài => dùng để khớp múi giờ/ngôn ngữ/vị trí.
     let localProxy = null;
@@ -144,7 +134,7 @@ class Launcher extends EventEmitter {
     const geolocation = fp.geolocation === 'auto' && geo ? { latitude: geo.lat, longitude: geo.lon, accuracy: 3000 } : undefined;
 
     if (fp.engine === 'shardx') {
-      return this._launchShardx(id, profile, executablePath, syncInfo, { localProxy, geo, timezoneId, locale, geolocation });
+      return this._launchShardx(id, profile, executablePath, { localProxy, geo, timezoneId, locale, geolocation });
     }
 
     // 2) Tham số dòng lệnh.
@@ -217,9 +207,6 @@ class Launcher extends EventEmitter {
     try {
       await context.addInitScript({ content: injectScript({ ...fp, languages }) });
 
-      let importedCookies = 0;
-      if (syncInfo && this.sync) importedCookies = await this.sync.importCookiesIfRestored(id, context).catch(() => 0);
-
       let wsEndpoint = null;
       try { wsEndpoint = (await getJsonLocal(cdpPort, '/json/version')).webSocketDebuggerUrl; } catch { /* để null */ }
 
@@ -233,17 +220,7 @@ class Launcher extends EventEmitter {
         engine: 'chrome', browser: path.basename(executablePath), browserVersion: context.browser()?.version() || null,
         ip: geo?.ip || null, country: geo?.country || null, countryCode: geo?.countryCode || null,
         timezone: timezoneId || 'system', locale: locale || 'system',
-        sync: syncInfo ? { ...syncInfo, importedCookies } : null,
       };
-
-      // Đồng bộ: chụp cookie định kỳ (để mang sang máy khác) + heartbeat giữ khoá.
-      if (syncInfo && this.sync) {
-        const snap = () => context.cookies().then((c) => this.sync.snapshotCookies(id, c)).catch(() => {});
-        snap();
-        timers.push(setInterval(snap, 30 * 1000));
-        context.on('page', (pg) => pg.on('close', snap));
-        if (!syncInfo.offline) timers.push(setInterval(() => this.sync.heartbeat(id), 30 * 1000));
-      }
       if (closedEarly) throw httpError(500, 'Trình duyệt đã đóng ngay sau khi mở');
     } catch (e) {
       timers.forEach(clearInterval);
@@ -252,14 +229,14 @@ class Launcher extends EventEmitter {
       throw e.status ? e : httpError(500, `Không khởi tạo được trình duyệt: ${e.message.split('\n')[0]}`);
     }
     // (đồng bộ, không có await xen giữa kiểm tra closedEarly và set => không lỡ sự kiện close)
-    this.running.set(id, { context, localProxy, info, timers, synced: !!syncInfo });
+    this.running.set(id, { context, localProxy, info, timers });
     this.store.touchProfile(id);
     this.emit('change', { id, running: true });
     return info;
   }
 
   // Mở bằng lõi ShardX: lõi tự đổi fingerprint theo file fingerprint.json; không gắn Playwright vào trang.
-  async _launchShardx(id, profile, binary, syncInfo, { localProxy, geo, timezoneId, locale, geolocation }) {
+  async _launchShardx(id, profile, binary, { localProxy, geo, timezoneId, locale, geolocation }) {
     const fp = profile.fingerprint;
     let launch;
     try {
@@ -315,8 +292,6 @@ class Launcher extends EventEmitter {
     const timers = [];
     let info;
     try {
-      let importedCookies = 0;
-      if (syncInfo && this.sync) importedCookies = await this.sync.importCookiesIfRestored(id, session).catch(() => 0);
       if (profile.startUrl && /^https?:\/\//i.test(profile.startUrl)) await session.openStartUrl(profile.startUrl).catch(() => {});
       info = {
         id, name: profile.name, startedAt: new Date().toISOString(),
@@ -325,15 +300,7 @@ class Launcher extends EventEmitter {
         browser: 'ShardX', browserVersion: session.version,
         ip: geo?.ip || null, country: geo?.country || null, countryCode: geo?.countryCode || null,
         timezone: timezoneId || 'system', locale: locale || 'system',
-        sync: syncInfo ? { ...syncInfo, importedCookies } : null,
       };
-      if (syncInfo && this.sync) {
-        const snap = () => session.cookies().then((c) => this.sync.snapshotCookies(id, c)).catch(() => {});
-        snap();
-        timers.push(setInterval(snap, 20 * 1000));
-        session.on('pageClosed', snap);
-        if (!syncInfo.offline) timers.push(setInterval(() => this.sync.heartbeat(id), 30 * 1000));
-      }
       if (closedEarly) throw httpError(500, 'Lõi ShardX đã đóng ngay sau khi mở');
     } catch (e) {
       timers.forEach(clearInterval);
@@ -341,7 +308,7 @@ class Launcher extends EventEmitter {
       if (localProxy) await localProxy.close();
       throw e.status ? e : httpError(500, `Không khởi tạo được lõi ShardX: ${e.message.split('\n')[0]}`);
     }
-    this.running.set(id, { context: session, localProxy, info, timers, synced: !!syncInfo });
+    this.running.set(id, { context: session, localProxy, info, timers });
     this.store.touchProfile(id);
     this.emit('change', { id, running: true });
     return info;
@@ -353,8 +320,6 @@ class Launcher extends EventEmitter {
     this.running.delete(id);
     r.timers.forEach(clearInterval);
     if (r.localProxy) r.localProxy.close();
-    // tải dữ liệu lên hub + trả khoá (chạy nền; mở lại profile sẽ chờ xong việc này)
-    if (r.synced && this.sync) this.sync.afterStop(id).catch(() => {});
     this.emit('change', { id, running: false });
   }
 
@@ -365,9 +330,6 @@ class Launcher extends EventEmitter {
     }
     const r = this.running.get(id);
     if (!r) return false;
-    if (r.synced && this.sync) {
-      try { await this.sync.snapshotCookies(id, await r.context.cookies()); } catch { /* trình duyệt đã đóng */ }
-    }
     await r.context.close().catch(() => {});
     this._finish(id, r.context); // phòng khi event 'close' không bắn
     return true;
@@ -379,7 +341,7 @@ class Launcher extends EventEmitter {
   }
 
   isOpen(id) { return this.running.has(id) || this.starting.has(id); }
-  isBusy(id) { return this.running.has(id) || this.starting.has(id) || !!(this.sync && this.sync.isSyncing(id)); }
+  isBusy(id) { return this.running.has(id) || this.starting.has(id); }
 
   // Xoá mềm: chuyển vào thùng rác (dọn sau 7 ngày). Windows hay giữ file vài giây sau khi Chrome thoát.
   removeProfileData(id) {

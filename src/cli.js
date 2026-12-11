@@ -19,7 +19,7 @@ function arg(name, def) {
   const port = Number(arg('port', process.env.LAPB_PORT || DEFAULT_PORT));
   const headless = !!arg('headless', process.env.LAPB_HEADLESS === '1');
 
-  const { app, launcher, sync, updater, token } = await createApp({ dataDir, headless });
+  const { app, launcher, updater, token } = await createApp({ dataDir, headless });
   const srv = await listen(app, { host, port });
   const addr = srv.address();
   console.log(`LA Profile Browser đang chạy: http://${host}:${addr.port}/#token=${token}`);
@@ -34,8 +34,6 @@ function arg(name, def) {
     closing = true;
     console.log('Đang đóng các profile...');
     await launcher.stopAll();
-    console.log('Đang đồng bộ lên hub (nếu có)...');
-    await sync.drain();
     updater.stop();
     srv.close();
     process.exit(0);

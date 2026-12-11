@@ -18,7 +18,7 @@
       <button class="tab" data-tab="settings" role="tab">Cài đặt &amp; API</button>
       <button class="tab" data-tab="about" role="tab">Giới thiệu</button>
     </nav>
-    <div class="topstats"><button class="btn small update-pill" id="update-pill" hidden></button><span class="syncpill" id="sync-pill" hidden></span><span id="stat-running">0</span> đang mở / <span id="stat-total">0</span> profile
+    <div class="topstats"><button class="btn small update-pill" id="update-pill" hidden></button><span id="stat-running">0</span> đang mở / <span id="stat-total">0</span> profile
       <button class="btn small ghost" id="btn-stop-all" title="Đóng mọi profile đang mở">Đóng tất cả</button>
     </div>
   </header>
@@ -122,7 +122,7 @@
               <label>Tên gợi nhớ (không bắt buộc) <input id="ai-add-label" maxlength="60" placeholder="vd Gemini miễn phí 1"></label>
               <div class="row"><button class="btn primary small" id="btn-ai-add">Thêm và thử</button></div>
             </details>
-            <p class="muted small">Gemini có gói miễn phí nhưng giới hạn số lượt mỗi ngày — có thể thêm nhiều khoá Gemini cùng model để tự xoay vòng. Ở gói miễn phí Google có thể dùng dữ liệu gửi lên để cải thiện sản phẩm: không giao việc trên trang có dữ liệu nhạy cảm. ChatGPT có hai cách: <b>Đăng nhập ChatGPT</b> (dùng lượt của gói Plus/Pro, đăng nhập nhiều tài khoản để xoay vòng khi hết lượt — cách OpenAI dành cho Codex, không phải API chính thức) hoặc khoá API OpenAI (trả theo mức dùng). Khoá được mã hoá trên máy này, không đồng bộ lên hub.</p>
+            <p class="muted small">Gemini có gói miễn phí nhưng giới hạn số lượt mỗi ngày — có thể thêm nhiều khoá Gemini cùng model để tự xoay vòng. Ở gói miễn phí Google có thể dùng dữ liệu gửi lên để cải thiện sản phẩm: không giao việc trên trang có dữ liệu nhạy cảm. ChatGPT có hai cách: <b>Đăng nhập ChatGPT</b> (dùng lượt của gói Plus/Pro, đăng nhập nhiều tài khoản để xoay vòng khi hết lượt — cách OpenAI dành cho Codex, không phải API chính thức) hoặc khoá API OpenAI (trả theo mức dùng). Khoá được mã hoá trên máy này.</p>
             <h4 class="ai-sub">Cách làm việc</h4>
             <label>Mức suy nghĩ
               <select id="ai-effort"><option value="low">Thấp — nhanh, rẻ</option><option value="medium">Vừa (khuyên dùng)</option><option value="high">Cao — việc khó</option></select>
@@ -224,34 +224,6 @@
             <div class="row"><input id="upd-url" placeholder="để trống = GitHub Releases (mặc định)"><button class="btn small" id="btn-upd-url">Lưu</button></div>
           </details>
         </div>
-        <div class="card wide" id="sync-card">
-          <h3>Đồng bộ nhiều máy</h3>
-          <p class="muted">Profile, proxy và dữ liệu đăng nhập được mã hoá trên máy này bằng <b>khoá đồng bộ</b> trước khi gửi lên hub; hub không đọc được. Mỗi profile chỉ mở trên một máy tại một thời điểm.</p>
-          <p id="sync-status" class="muted">—</p>
-          <div class="formgrid">
-            <label>Địa chỉ hub <input id="sync-url" placeholder="http://192.168.1.8:8094"></label>
-            <label>Token của hub <input id="sync-token" type="password" autocomplete="off"></label>
-            <label>Tên máy này <input id="sync-device" maxlength="80"></label>
-            <label>Khoá đồng bộ <input id="sync-key-state" readonly></label>
-          </div>
-          <div class="row wrap">
-            <button class="btn primary" id="btn-sync-save">Lưu</button>
-            <button class="btn" id="btn-sync-test">Kiểm tra kết nối</button>
-            <button class="btn" id="btn-sync-genkey">Tạo khoá mới</button>
-            <button class="btn" id="btn-sync-toggle">Bật đồng bộ</button>
-            <button class="btn" id="btn-sync-now">Đồng bộ ngay</button>
-            <a class="btn" id="sync-admin-link" target="_blank" rel="noopener" hidden>Trang quản trị hub ↗</a>
-          </div>
-          <details class="sub-details">
-            <summary>Thêm máy khác (mã kết nối)</summary>
-            <p class="muted">Máy đã đồng bộ: bấm <b>Hiện mã</b> rồi gửi mã cho máy mới qua kênh riêng tư (mã chứa token và khoá đồng bộ, ai có mã là đọc được dữ liệu). Máy mới: dán mã vào ô bên dưới.</p>
-            <p class="muted">Muốn máy mới có <b>token riêng</b> (để thu hồi riêng từng máy): tạo token trên trang quản trị hub, dán vào ô <i>Token của hub</i> ở trên rồi mới bấm <b>Kết nối bằng mã này</b>.</p>
-            <div class="row wrap"><button class="btn small" id="btn-sync-showcode">Hiện mã của máy này</button><button class="btn small" id="btn-sync-copycode" hidden>Chép mã</button></div>
-            <textarea id="sync-code-out" rows="2" readonly hidden spellcheck="false"></textarea>
-            <label class="block">Dán mã kết nối từ máy khác <textarea id="sync-code-in" rows="2" spellcheck="false" placeholder="lapb1.…"></textarea></label>
-            <button class="btn small" id="btn-sync-usecode">Kết nối bằng mã này</button>
-          </details>
-        </div>
         <div class="card">
           <h3>Dữ liệu</h3>
           <p class="muted">Mỗi profile là một thư mục riêng trong <code>profiles/</code>. Mật khẩu proxy được mã hoá bằng khoá <code>secret.key</code> — sao lưu cả thư mục này.</p>
@@ -266,7 +238,7 @@
         <div class="about-main">
           <h2>LA Profile Browser</h2>
           <div class="muted" id="about-version">Phiên bản — · Windows 10/11 · Phát triển bởi Linh Anh Digital</div>
-          <p>Quản lý nhiều profile trình duyệt cách ly nhau trong một phần mềm: mỗi profile có cookie, phiên đăng nhập, proxy và fingerprint riêng; đồng bộ giữa nhiều máy, có API tự động hoá. Giao diện tiếng Việt, miễn phí, mã nguồn mở và tự cập nhật từ GitHub.</p>
+          <p>Quản lý nhiều profile trình duyệt cách ly nhau trong một phần mềm: mỗi profile có cookie, phiên đăng nhập, proxy và fingerprint riêng; có trợ lý AI và API tự động hoá. Giao diện tiếng Việt, miễn phí, mã nguồn mở và tự cập nhật từ GitHub.</p>
           <div class="row wrap">
             <button class="btn primary" id="btn-about-update">🔄 Kiểm tra bản mới</button>
             <a class="btn" href="https://github.com/ngank491/la-profile-browser" target="_blank" rel="noopener noreferrer">Mã nguồn trên GitHub</a>
@@ -284,7 +256,6 @@
           <li>🌐 <b>Proxy riêng từng profile</b> — HTTP/HTTPS/SOCKS4/SOCKS5 có mật khẩu, nhập hàng loạt, kiểm tra IP; múi giờ, ngôn ngữ, vị trí tự khớp theo IP; proxy hỏng thì không mở để không lộ IP thật.</li>
           <li>🧬 <b>Fingerprint nhất quán</b> — cố định theo từng profile; nhiễu canvas/audio; WebRTC chỉ qua proxy.</li>
           <li>🧪 <b>Lõi ShardX (tuỳ chọn)</b> — Chromium vá ở mức lõi, giả lập trọn thiết bị từ 220 mẫu thật, không chèn JavaScript.</li>
-          <li>🔄 <b>Đồng bộ nhiều máy</b> — qua sync hub, mã hoá đầu-cuối, mỗi profile chỉ mở trên một máy; trang quản trị hub để xem máy kết nối và cấp/thu hồi token.</li>
           <li>🤖 <b>API tự động hoá</b> — mở/đóng profile, lấy địa chỉ CDP cho Playwright/Puppeteer.</li>
           <li>⬆ <b>Tự cập nhật</b> — từ GitHub Releases, kiểm tra chữ ký số trước khi cài.</li>
         </ul>
@@ -312,7 +283,7 @@
       </div>
 
       <h3 class="about-h">Lưu ý</h3>
-      <p class="muted about-note">Phần mềm dùng để quản lý các tài khoản và gian hàng <b>của chính mình</b>, bảo vệ quyền riêng tư và kiểm thử web — không dùng để gian lận, tạo tài khoản giả hàng loạt hay chiếm phiên đăng nhập của người khác. Antidetect không bảo đảm tài khoản không bị khoá: vẫn phải tuân thủ chính sách của từng nền tảng. Dữ liệu profile nằm trên máy này; mật khẩu proxy được mã hoá, dữ liệu đồng bộ được mã hoá trước khi gửi lên hub.</p>
+      <p class="muted about-note">Phần mềm dùng để quản lý các tài khoản và gian hàng <b>của chính mình</b>, bảo vệ quyền riêng tư và kiểm thử web — không dùng để gian lận, tạo tài khoản giả hàng loạt hay chiếm phiên đăng nhập của người khác. Antidetect không bảo đảm tài khoản không bị khoá: vẫn phải tuân thủ chính sách của từng nền tảng. Dữ liệu profile nằm trên máy này; mật khẩu proxy và khoá AI được mã hoá.</p>
       <div class="about-foot">© 2026 LA Profile Browser · Ý tưởng &amp; phát triển bởi <a href="https://linhanhdigital.com" target="_blank" rel="noopener noreferrer">Linh Anh Digital</a> · Mã nguồn theo giấy phép MIT</div>
     </section>
   </main>
@@ -433,22 +404,6 @@
       <h2 id="pick-title"></h2>
       <div id="pick-body"></div>
       <div class="dlg-actions"><button type="button" class="btn" data-close>Huỷ</button><button class="btn primary" value="ok">Áp dụng</button></div>
-    </form>
-  </dialog>
-
-  <dialog id="dlg-conflict">
-    <form method="dialog">
-      <h2>Xung đột đồng bộ</h2>
-      <p id="conflict-text"></p>
-      <ul class="muted">
-        <li><b>Lấy bản trên hub</b>: dùng dữ liệu từ máy khác, bỏ thay đổi chưa đồng bộ trên máy này.</li>
-        <li><b>Giữ bản máy này</b>: đẩy dữ liệu máy này lên hub, đè bản của máy khác.</li>
-      </ul>
-      <div class="dlg-actions">
-        <button type="button" class="btn" data-close>Để sau</button>
-        <button class="btn" value="local">Giữ bản máy này</button>
-        <button class="btn primary" value="remote">Lấy bản trên hub</button>
-      </div>
     </form>
   </dialog>
 
