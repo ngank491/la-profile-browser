@@ -29,6 +29,18 @@ const PROVIDERS = {
     checkKey: (k) => /^[A-Za-z0-9._-]{30,200}$/.test(k),
     keyHelp: 'Khoá Gemini lấy ở Google AI Studio (thường bắt đầu bằng AIza)',
   },
+  openai: {
+    label: 'OpenAI ChatGPT',
+    keyPage: 'https://platform.openai.com/api-keys',
+    defaultModel: 'gpt-5-mini',
+    models: [
+      ['gpt-5-mini', 'GPT-5 mini — nhanh, rẻ'],
+      ['gpt-5', 'GPT-5 — việc khó'],
+      ['gpt-5-nano', 'GPT-5 nano — rẻ nhất, việc đơn giản'],
+    ],
+    checkKey: (k) => /^sk-[A-Za-z0-9_-]{20,300}$/.test(k) && !k.startsWith('sk-ant-'),
+    keyHelp: 'Khoá OpenAI bắt đầu bằng sk- (trả theo mức dùng, không phải gói ChatGPT Plus)',
+  },
 };
 
 // Giá USD / 1 triệu token (vào, ra). Gemini: theo bảng giá 11/2026; gói miễn phí thì không mất tiền (đây là ước tính nếu trả phí).
@@ -39,6 +51,7 @@ const PRICES = [
   ['gemini-3.8-flash-lite', 0.3, 2.5], ['gemini-3.8-flash', 0.75, 3.75], ['gemini-3.6-flash', 0.75, 3.75],
   ['gemini-3.5-flash-lite', 0.3, 2.5], ['gemini-3.5-flash', 0.75, 3.75], ['gemini-3.1-flash-lite', 0.25, 1.5],
   ['gemini-3-flash', 0.5, 3], ['gemini', 0.75, 3.75], ['claude', 4, 20, 0.2],
+  ['gpt-5-nano', 0.05, 0.4, 0.005], ['gpt-5-mini', 0.25, 2, 0.025], ['gpt-5', 1.25, 10, 0.125], ['gpt', 1.25, 10, 0.125],
 ];
 function price(model) {
   const m = String(model || '').toLowerCase();
@@ -53,15 +66,16 @@ function modelLabel(provider, model) {
   return known ? known[1].split(' — ')[0] : model;
 }
 
-// ---------- Gemini (REST) ----------
+// ---------- Gemini / OpenAI (REST) ----------
 class GeminiError extends Error {
   constructor(status, message, reason) {
     super(message);
+    this.name = 'ProviderApiError';
     this.status = status;
     this.reason = reason || '';
     // Hết lượt / sai khoá / máy chủ lỗi / mạng => thử khoá khác được.
     this.failover = status === 429 || status === 401 || status === 403 || status >= 500 || status === 0
-      || /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|RESOURCE_EXHAUSTED/i.test(`${reason} ${message}`);
+      || /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|RESOURCE_EXHAUSTED|insufficient_quota|invalid_api_key/i.test(`${reason} ${message}`);
   }
 }
 
@@ -93,10 +107,48 @@ async function geminiFetch(baseURL, key, path, { method = 'GET', body, signal, t
   return j;
 }
 
+// OpenAI Chat Completions (function calling).
+async function openaiFetch(baseURL, key, path, { method = 'GET', body, signal, timeoutMs = 180000 } = {}) {
+  const sigs = [AbortSignal.timeout(timeoutMs)];
+  if (signal) sigs.push(signal);
+  let res;
+  try {
+    res = await fetch(`${baseURL.replace(/\/$/, '')}/v1/${path}`, {
+      method, signal: AbortSignal.any(sigs),
+      headers: { authorization: `Bearer ${key}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (e) {
+    if (signal && signal.aborted) throw e;
+    throw new GeminiError(0, `Không kết nối được OpenAI (${e.name === 'TimeoutError' ? 'quá thời gian' : e.message})`);
+  }
+  const text = await res.text();
+  let j = null;
+  try { j = JSON.parse(text); } catch { /* không phải JSON */ }
+  if (!res.ok) {
+    const err = (j && j.error) || {};
+    const reason = err.code || err.type || '';
+    let msg = err.message || text.slice(0, 200) || `HTTP ${res.status}`;
+    if (reason === 'insufficient_quota') msg = 'Tài khoản OpenAI hết tiền / hết hạn mức — nạp thêm ở platform.openai.com';
+    else if (res.status === 429) msg = `OpenAI: gọi quá nhanh — ${msg}`;
+    else if (res.status === 401 || reason === 'invalid_api_key') msg = 'Khoá OpenAI sai hoặc đã bị thu hồi';
+    else if (reason === 'model_not_found') msg = 'Khoá OpenAI không dùng được model này (kiểm tra tên model)';
+    throw new GeminiError(res.status, String(msg).slice(0, 300), reason);
+  }
+  return j;
+}
+const openaiChat = (baseURL, key, body, signal) => openaiFetch(baseURL, key, 'chat/completions', { method: 'POST', body, signal });
+
 const geminiGenerate = (baseURL, key, model, body, signal) =>
   geminiFetch(baseURL, key, `models/${encodeURIComponent(model)}:generateContent`, { method: 'POST', body, signal });
 
-async function listModels(entry, key, { anthropicBaseURL, geminiBaseURL }) {
+async function listModels(entry, key, { anthropicBaseURL, geminiBaseURL, openaiBaseURL }) {
+  if (entry.provider === 'openai') {
+    const j = await openaiFetch(openaiBaseURL, key, 'models', { timeoutMs: 30000 });
+    // Bỏ model không trò chuyện được (ảnh, giọng, embedding, kiểm duyệt…).
+    return [...new Set((j.data || []).map((m) => m.id).filter((id) => id && /^(gpt|o\d|chatgpt)/i.test(id)
+      && !/(image|audio|realtime|tts|transcribe|search|embedding|moderation|dall-e|whisper|instruct)/i.test(id)))].sort();
+  }
   if (entry.provider === 'gemini') {
     const out = [];
     let token = '';
@@ -116,4 +168,4 @@ async function listModels(entry, key, { anthropicBaseURL, geminiBaseURL }) {
   return out;
 }
 
-module.exports = { PROVIDERS, price, modelLabel, CLAUDE_FALLBACK, GeminiError, geminiGenerate, listModels };
+module.exports = { PROVIDERS, price, modelLabel, CLAUDE_FALLBACK, GeminiError, ProviderError: GeminiError, geminiGenerate, openaiChat, listModels };

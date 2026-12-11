@@ -16,7 +16,7 @@ const PKG_VERSION = require('../package.json').version;
 const DEFAULT_PORT = 47800;
 
 // installer: do vỏ Electron cung cấp (Windows) để cài bản cập nhật; chế độ server không có => chỉ báo phiên bản.
-async function createApp({ dataDir, headless = false, version = PKG_VERSION, installer = null, anthropicBaseURL, geminiBaseURL }) {
+async function createApp({ dataDir, headless = false, version = PKG_VERSION, installer = null, anthropicBaseURL, geminiBaseURL, openaiBaseURL }) {
   const store = await Store.open(dataDir);
   let token = store.getSetting('apiToken');
   if (!token) {
@@ -31,7 +31,7 @@ async function createApp({ dataDir, headless = false, version = PKG_VERSION, ins
   sync.start();
   const updater = new Updater({ store, dataDir, currentVersion: version, installer });
   updater.start();
-  const agent = new AgentManager({ store, launcher, baseURL: anthropicBaseURL, geminiBaseURL });
+  const agent = new AgentManager({ store, launcher, baseURL: anthropicBaseURL, geminiBaseURL, openaiBaseURL });
 
   const app = express();
   app.disable('x-powered-by');

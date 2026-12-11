@@ -1132,7 +1132,7 @@ await call('POST', '/profiles/<id>/stop');  // đóng hẳn profile`;
   function aiAddProviderChanged() {
     if (!ai.cfg) return;
     const t = ai.cfg.providerTypes[$('#ai-add-provider').value];
-    $('#ai-add-key').placeholder = $('#ai-add-provider').value === 'gemini' ? 'AIza…' : 'sk-ant-…';
+    $('#ai-add-key').placeholder = { gemini: 'AIza…', openai: 'sk-…', anthropic: 'sk-ant-…' }[$('#ai-add-provider').value];
     $('#ai-add-help').innerHTML = `${esc(t.keyHelp)}. Tạo khoá tại <a href="${esc(t.keyPage)}" target="_blank" rel="noopener noreferrer">${esc(new URL(t.keyPage).host)}</a>.`;
     $('#ai-add-models').innerHTML = t.models.map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join('');
     $('#ai-add-model').value = t.defaultModel;

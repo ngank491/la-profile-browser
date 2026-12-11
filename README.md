@@ -18,7 +18,7 @@ Dùng để quản lý các tài khoản mạng xã hội và shop **của chín
 npm install
 node src/cli.js --data ./data            # http://127.0.0.1:47800/#token=...
 xvfb-run -a node src/cli.js --data ./data # trên server Linux không có màn hình
-npm test                                  # 110 bước: toàn luồng, đồng bộ 2 máy, fingerprint, cập nhật, ShardX, quản trị hub, trợ lý AI (headless)
+npm test                                  # 113 bước: toàn luồng, đồng bộ 2 máy, fingerprint, cập nhật, ShardX, quản trị hub, trợ lý AI (headless)
 npm run dist:win                          # đóng gói zip Windows -> dist/
 ```
 
@@ -157,13 +157,14 @@ Xem ví dụ đầy đủ ở `examples/automation.js` (Playwright `connectOverC
 
 ## Trợ lý AI (từ 0.6.0)
 
-Tab **🤖 Trợ lý AI**: giao việc bằng tiếng Việt, AI (Claude hoặc Google Gemini) tự mở profile, đọc trang, bấm, gõ, cuộn, chụp màn hình rồi báo lại kết quả. Không cần viết script.
+Tab **🤖 Trợ lý AI**: giao việc bằng tiếng Việt, AI (Claude, ChatGPT hoặc Google Gemini) tự mở profile, đọc trang, bấm, gõ, cuộn, chụp màn hình rồi báo lại kết quả. Không cần viết script.
 
 - **Khoá AI (từ 0.6.1):**
   - Danh sách khoá xếp theo ưu tiên, giống LA Social Inbox. Thêm ở *Trợ lý AI → Cài đặt AI → Thêm khoá AI*.
   - Mỗi khoá có: hãng, model, tên gợi nhớ, Bật/Tắt, Thử, Đổi model (lấy danh sách model từ hãng), ↑/↓, Xoá.
   - Khoá được mã hoá bằng `secret.key`, không đồng bộ lên hub.
   - Claude: khoá tạo ở [platform.claude.com](https://platform.claude.com/settings/keys); app luôn gọi `https://api.anthropic.com`.
+  - ChatGPT (từ 0.6.2): khoá API OpenAI tạo ở [platform.openai.com](https://platform.openai.com/api-keys), trả theo mức dùng (không phải gói ChatGPT Plus). App gọi `https://api.openai.com/v1/chat/completions` với function calling.
   - Gemini: khoá tạo ở [aistudio.google.com](https://aistudio.google.com/apikey); app gọi `https://generativelanguage.googleapis.com` (REST, `x-goog-api-key`). Có gói miễn phí giới hạn lượt/ngày. Ở gói miễn phí Google có thể dùng dữ liệu gửi lên.
   - **Tự chuyển khoá:**
     - Chưa gọi được lần nào mà khoá lỗi (sai khoá, hết lượt 429, máy chủ lỗi, mất mạng) → sang khoá bật kế tiếp, kể cả khác hãng.
@@ -172,10 +173,11 @@ Tab **🤖 Trợ lý AI**: giao việc bằng tiếng Việt, AI (Claude hoặc 
 - **Model gợi ý:**
   - Claude Opus 5.5 (4/20 USD mỗi triệu token vào/ra), Sonnet 5.5 (2/10), Haiku 5.5 (0,10/0,50).
   - Gemini 3.5 Flash (mặc định, 0,75/3,75 nếu trả phí), 3.8 Flash, 3.5 Flash-Lite, 3.1 Pro.
+  - ChatGPT: GPT-5 mini (mặc định), GPT-5, GPT-5 nano; nút Đổi model lấy danh sách model khoá dùng được.
   - Mỗi việc hiện chi phí ước tính. Gói Gemini miễn phí thì thực tế là 0.
 - **Cách AI thao tác:**
   - Claude dùng bộ công cụ trình duyệt chính thức (`browser_toolset_20260801`).
-  - Gemini dùng function calling với cùng bộ thao tác (`src/core/ai-gemini.js`).
+  - Gemini và ChatGPT dùng function calling với cùng bộ thao tác (`src/core/ai-gemini.js`).
   - Cả hai chạy chung driver `src/core/ai-browser.js` trên Playwright của profile, nên có cùng lớp hỏi duyệt và cùng chặn URL. Tắt hẳn `javascript_exec`, `file_upload`, `read_console`, `read_network`: AI chỉ làm như người dùng, không chạy mã tuỳ ý trong trang. Chỉ mở địa chỉ `http(s)`.
 - **Hỏi duyệt:**
   - AI phải gọi `request_approval` trước thao tác gửi ra ngoài: gửi tin, đăng bài, bình luận, thích, theo dõi, xoá, đặt hàng, thanh toán.
@@ -183,7 +185,7 @@ Tab **🤖 Trợ lý AI**: giao việc bằng tiếng Việt, AI (Claude hoặc 
   - Có chế độ "hỏi mọi lần bấm/gõ".
 - **Giới hạn:** số bước và chi phí tối đa mỗi việc (mặc định 40 bước / 1 USD); nút **Dừng** cắt ngang ngay; đóng profile thì việc dừng. Có thể nhắn tiếp trong cùng việc.
 - **Lưu ý:**
-  - Nội dung trang AI đọc (chữ, ảnh chụp) được gửi tới hãng AI đang dùng (Anthropic hoặc Google).
+  - Nội dung trang AI đọc (chữ, ảnh chụp) được gửi tới hãng AI đang dùng (Anthropic, OpenAI hoặc Google).
   - AI không giải CAPTCHA, không vượt bước xác minh, không tạo tài khoản hàng loạt.
   - Khi AI điều khiển, trang có thể nhận ra trình duyệt đang bị tự động hoá. Với lõi ShardX cũng vậy, vì AI phải nối CDP vào trang.
 - **API:**
@@ -199,7 +201,7 @@ Tab **🤖 Trợ lý AI**: giao việc bằng tiếng Việt, AI (Claude hoặc 
 2. ✅ Sync hub: đồng bộ giữa nhiều máy, mã hoá đầu-cuối, khoá profile, xử lý xung đột.
 3. ✅ Nút cập nhật phần mềm (0.4.0).
 4. 🧪 Lõi ShardX tuỳ chọn (0.5.0, bản thử).
-5. ✅ Trợ lý AI giai đoạn 1 (0.6.0): giao việc cho một profile, hỏi duyệt, giới hạn bước/chi phí. 0.6.1: thêm Google Gemini, danh sách khoá AI tự chuyển khi lỗi.
+5. ✅ Trợ lý AI giai đoạn 1 (0.6.0): giao việc cho một profile, hỏi duyệt, giới hạn bước/chi phí. 0.6.1: thêm Google Gemini, danh sách khoá AI tự chuyển khi lỗi. 0.6.2: thêm ChatGPT (khoá API OpenAI).
 6. Trợ lý AI giai đoạn 2: việc mẫu, chạy qua nhiều profile, hẹn giờ.
 7. Chế độ server: chạy trên VM Linux (Xvfb + noVNC) để điều khiển từ xa.
 

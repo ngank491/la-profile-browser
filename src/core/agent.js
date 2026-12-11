@@ -93,11 +93,12 @@ function isFailover(e) {
 
 class AgentManager {
   // Mặc định luôn gọi máy chủ chính thức (bỏ qua biến môi trường ANTHROPIC_BASE_URL để khoá không bị gửi nhầm nơi khác).
-  constructor({ store, launcher, baseURL, geminiBaseURL }) {
+  constructor({ store, launcher, baseURL, geminiBaseURL, openaiBaseURL }) {
     this.store = store;
     this.launcher = launcher;
     this.baseURL = baseURL || process.env.LAPB_ANTHROPIC_BASE_URL || 'https://api.anthropic.com';
     this.geminiBaseURL = geminiBaseURL || process.env.LAPB_GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com';
+    this.openaiBaseURL = openaiBaseURL || process.env.LAPB_OPENAI_BASE_URL || 'https://api.openai.com';
     this.tasks = new Map();
     launcher.on('change', ({ id, running }) => {
       if (running) return;
@@ -126,7 +127,7 @@ class AgentManager {
     return {
       id: e.id, provider: e.provider, providerLabel: P.PROVIDERS[e.provider].label, label: e.label || '', model: e.model,
       modelLabel: P.modelLabel(e.provider, e.model), enabled: e.enabled !== false, keyHint: hint,
-      name: e.label || `${P.PROVIDERS[e.provider].label.replace('Anthropic ', '').replace('Google ', '')} · ${P.modelLabel(e.provider, e.model)}`,
+      name: e.label || `${P.PROVIDERS[e.provider].label.replace('Anthropic ', '').replace('Google ', '').replace('OpenAI ', '')} · ${P.modelLabel(e.provider, e.model)}`,
     };
   }
   config() {
@@ -210,7 +211,7 @@ class AgentManager {
   }
   async listProviderModels(pid) {
     const e = this._entry(this._cfgRaw(), pid);
-    try { return { models: await P.listModels(e, this._key(e), { anthropicBaseURL: this.baseURL, geminiBaseURL: this.geminiBaseURL }) }; }
+    try { return { models: await P.listModels(e, this._key(e), { anthropicBaseURL: this.baseURL, geminiBaseURL: this.geminiBaseURL, openaiBaseURL: this.openaiBaseURL }) }; }
     catch (err) { throw this._apiError(err); }
   }
   async testProvider(pid) {
@@ -218,7 +219,10 @@ class AgentManager {
     const t0 = Date.now();
     try {
       let reply = '';
-      if (e.provider === 'gemini') {
+      if (e.provider === 'openai') {
+        const r = await P.openaiChat(this.openaiBaseURL, this._key(e), { model: e.model, messages: [{ role: 'user', content: 'Trả lời đúng một chữ: OK' }], max_completion_tokens: 2048 });
+        reply = String(((r.choices || [])[0]?.message?.content) || '').trim();
+      } else if (e.provider === 'gemini') {
         const r = await P.geminiGenerate(this.geminiBaseURL, this._key(e), e.model, { contents: [{ role: 'user', parts: [{ text: 'Trả lời đúng một chữ: OK' }] }], generationConfig: { maxOutputTokens: 1024 } });
         reply = ((r.candidates || [])[0]?.content?.parts || []).filter((x) => x.text && !x.thought).map((x) => x.text).join('').trim();
       } else {
@@ -313,6 +317,7 @@ class AgentManager {
   _resetHistory(t) {
     t.messages = [{ role: 'user', content: t.firstPrompt }];
     t.contents = [{ role: 'user', parts: [{ text: t.firstPrompt }] }];
+    t.oai = [{ role: 'user', content: t.firstPrompt }];
   }
 
   async message(id, text) {
@@ -322,7 +327,9 @@ class AgentManager {
     if (!s) throw httpError(400, 'Nhập nội dung');
     if (s.length > 8000) throw httpError(400, 'Quá dài');
     this._event(t, 'user', s);
-    if (t.entry.provider === 'gemini') this._appendUserGemini(t, s); else this._appendUser(t, s);
+    if (t.entry.provider === 'gemini') this._appendUserGemini(t, s);
+    else if (t.entry.provider === 'openai') this._appendUserOpenAI(t, s);
+    else this._appendUser(t, s);
     t.status = 'running';
     this._loop(t);
     return this._summary(t);
@@ -381,6 +388,14 @@ class AgentManager {
     }
     if (last && last.role === 'user') { last.parts = [...last.parts, { text }]; return; }
     t.contents.push({ role: 'user', parts: [{ text }] });
+  }
+
+  _appendUserOpenAI(t, text) {
+    const last = t.oai[t.oai.length - 1];
+    if (last && last.role === 'assistant' && Array.isArray(last.tool_calls)) {
+      for (const c of last.tool_calls) t.oai.push({ role: 'tool', tool_call_id: c.id, content: JSON.stringify({ error: 'Người dùng đã dừng trước khi làm bước này.' }) });
+    }
+    t.oai.push({ role: 'user', content: text });
   }
 
   _event(t, type, text, extra = {}) {
@@ -497,7 +512,8 @@ class AgentManager {
   _loop(t) {
     t.abort = new AbortController();
     const signal = t.abort.signal;
-    const run = t.entry.provider === 'gemini' ? this._runGemini(t, signal) : this._runClaude(t, signal);
+    const runners = { gemini: '_runGemini', openai: '_runOpenAI', anthropic: '_runClaude' };
+    const run = this[runners[t.entry.provider]](t, signal);
     run.catch((e) => {
       if (signal.aborted || e instanceof Anthropic.APIUserAbortError) return;
       // Chưa gọi được lần nào => thử khoá kế tiếp trong danh sách (có thể khác hãng).
@@ -616,6 +632,85 @@ class AgentManager {
   }
 
   // ===================== Gemini =====================
+  // ===================== OpenAI (ChatGPT) =====================
+  async _openaiCall(t, body, signal) {
+    let retried = false;
+    for (;;) {
+      try {
+        return await P.openaiChat(this.openaiBaseURL, this._key(t.entry), { ...body, model: t.entry.model }, signal);
+      } catch (e) {
+        if (signal.aborted) throw e;
+        if (e instanceof P.GeminiError && e.status >= 500 && !retried) {
+          retried = true;
+          await new Promise((r) => setTimeout(r, 2000));
+          continue;
+        }
+        const alt = t.calls > 0 && isFailover(e) && this._sameModelAlternatives(t)[0];
+        if (!alt) throw e;
+        this._switchEntry(t, alt, e);
+      }
+    }
+  }
+
+  async _runOpenAI(t, signal) {
+    const ts = await this._ensureToolset(t);
+    if (signal.aborted) return;
+    for (let guard = 0; guard < 500; guard++) {
+      if (signal.aborted || this._limits(t)) return;
+      const body = {
+        messages: [{ role: 'system', content: SYSTEM }, ...t.oai],
+        tools: G.OPENAI_TOOLS, tool_choice: 'auto', parallel_tool_calls: true, max_completion_tokens: 16000,
+      };
+      // Model có suy luận (GPT-5, o…) nhận mức suy nghĩ.
+      if (/^(gpt-5|o\d)/i.test(t.entry.model)) body.reasoning_effort = t.effort;
+      const resp = await this._openaiCall(t, body, signal);
+      if (signal.aborted) return;
+      t.calls++;
+      const u = resp.usage || {};
+      const cached = (u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens) || 0;
+      this._addCost(t, (u.prompt_tokens || 0) - cached, u.completion_tokens || 0, 0, cached);
+      const ch = (resp.choices || [])[0];
+      const m = ch && ch.message;
+      if (!m) return this._halt(t, 'error', 'OpenAI không trả lời (phản hồi rỗng).');
+      if (m.refusal) { this._event(t, 'assistant', String(m.refusal)); return this._halt(t, 'error', 'AI từ chối làm việc này (vi phạm chính sách an toàn).'); }
+      const calls = Array.isArray(m.tool_calls) ? m.tool_calls.filter((c) => c.type === 'function') : [];
+      const msg = { role: 'assistant', content: m.content || null };
+      if (calls.length) msg.tool_calls = calls;
+      t.oai.push(msg);
+      if (m.content && String(m.content).trim()) this._event(t, 'assistant', String(m.content).trim());
+      if (!calls.length) {
+        if (ch.finish_reason === 'content_filter') return this._halt(t, 'error', 'AI từ chối làm việc này (bộ lọc nội dung).');
+        if (ch.finish_reason === 'length') this._event(t, 'info', 'Câu trả lời bị cắt do quá dài.');
+        if (!m.content) t.oai[t.oai.length - 1].content = '…';
+        t.status = 'idle';
+        return;
+      }
+      const images = [];
+      let failed = false;
+      for (const c of calls) {
+        let r;
+        let args = {};
+        try { args = JSON.parse(c.function.arguments || '{}') || {}; } catch { r = { response: { error: 'Tham số không phải JSON hợp lệ — gọi lại đúng định dạng.' } }; }
+        if (!r) {
+          if (failed || signal.aborted) r = { response: { error: 'Không làm vì thao tác trước đó lỗi.' } };
+          else {
+            r = await this._geminiTool(t, ts, c.function.name, args);
+            if (r.failed || r.refused) {
+              failed = true;
+              if (r.failed) this._event(t, 'warn', `Không làm được: ${String(r.response.error).slice(0, 300)}`);
+            }
+          }
+        }
+        t.oai.push({ role: 'tool', tool_call_id: c.id, content: JSON.stringify(r.response) });
+        if (r.image) images.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${r.image}` } });
+      }
+      if (signal.aborted) return;
+      // Kết quả công cụ của OpenAI chỉ nhận chữ => ảnh chụp gửi kèm trong một lượt user ngay sau.
+      if (images.length) t.oai.push({ role: 'user', content: [{ type: 'text', text: 'Ảnh chụp màn hình vừa yêu cầu:' }, ...images] });
+      await this._liveShot(t);
+    }
+  }
+
   async _geminiCall(t, body, signal) {
     let retried = false;
     for (;;) {

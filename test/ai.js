@@ -19,6 +19,7 @@ const KEY = 'sk-ant-api03-' + 'x'.repeat(40);
 const GKEY_A = 'AIzaSyA' + 'a'.repeat(32);
 const GKEY_B = 'AIzaSyB' + 'b'.repeat(32);
 const GKEY_BAD = 'AIzaSyZ' + 'z'.repeat(32);
+const OKEY = 'sk-proj-' + 'o'.repeat(40);
 
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>Shop thử</title></head><body>
 <h1>Cửa hàng thử</h1>
@@ -59,6 +60,7 @@ const fake = http.createServer((req, res) => {
     const body = JSON.parse(data || '{}');
     seen.push({ headers: req.headers, body, url: req.url });
     if (req.url.startsWith('/v1beta/')) return gemini(req, res, body);
+    if (req.url === '/v1/models' || req.url === '/v1/chat/completions') return openai(req, res, body);
     const first = typeof body.messages[0].content === 'string' ? body.messages[0].content : '';
     const key = Object.keys(scenario).find((k) => first.includes(k));
     const turn = body.messages.filter((m) => m.role === 'assistant').length;
@@ -92,6 +94,26 @@ async function gemini(req, res, body) {
     res.end(JSON.stringify(out));
   } catch (e) { res.end(JSON.stringify(gmsg([{ text: 'LỖI KỊCH BẢN: ' + e.message }]))); }
 }
+// ----- OpenAI giả -----
+const oScenario = {};
+const oSeen = [];
+let ocSeq = 0;
+const omsg = (content, toolCalls, finish) => ({ id: 'chatcmpl-1', object: 'chat.completion', choices: [{ index: 0, finish_reason: finish || (toolCalls ? 'tool_calls' : 'stop'), message: { role: 'assistant', content: content ?? null, ...(toolCalls ? { tool_calls: toolCalls } : {}) } }], usage: { prompt_tokens: 3000, completion_tokens: 200, prompt_tokens_details: { cached_tokens: 1000 } } });
+const ocall = (name, args) => ({ id: `call_${++ocSeq}`, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+async function openai(req, res, body) {
+  const auth = req.headers.authorization;
+  oSeen.push({ auth, url: req.url, body });
+  res.setHeader('content-type', 'application/json');
+  if (auth !== `Bearer ${OKEY}`) { res.statusCode = 401; return res.end(JSON.stringify({ error: { message: 'Incorrect API key provided', type: 'invalid_request_error', code: 'invalid_api_key' } })); }
+  if (req.method === 'GET') return res.end(JSON.stringify({ object: 'list', data: [{ id: 'gpt-5-mini' }, { id: 'gpt-5' }, { id: 'text-embedding-3-small' }, { id: 'gpt-image-2' }, { id: 'dall-e-3' }] }));
+  const first = String((body.messages.find((m) => m.role === 'user') || {}).content);
+  const k = Object.keys(oScenario).find((x) => first.includes(x));
+  const turn = body.messages.filter((m) => m.role === 'assistant').length;
+  try { res.end(JSON.stringify(k ? await oScenario[k](body, turn) : omsg('OK'))); }
+  catch (e) { res.end(JSON.stringify(omsg('LỖI KỊCH BẢN: ' + e.message))); }
+}
+const toolOut = (b, back = 1) => JSON.parse(b.messages.filter((m) => m.role === 'tool').slice(-back)[0].content);
+
 const lastParts = (b) => b.contents[b.contents.length - 1].parts;
 const respOf = (b, i = 0) => lastParts(b).filter((p) => p.functionResponse)[i].functionResponse.response;
 
@@ -103,7 +125,7 @@ const respOf = (b, i = 0) => lastParts(b).filter((p) => p.functionResponse)[i].f
   await new Promise((r) => fake.listen(0, '127.0.0.1', r));
 
   const fakeURL = `http://127.0.0.1:${fake.address().port}`;
-  const { app, launcher, token, store } = await createApp({ dataDir, headless: true, anthropicBaseURL: fakeURL, geminiBaseURL: fakeURL });
+  const { app, launcher, token, store } = await createApp({ dataDir, headless: true, anthropicBaseURL: fakeURL, geminiBaseURL: fakeURL, openaiBaseURL: fakeURL });
   const srv = await listen(app, { port: 0 });
   const base = `http://127.0.0.1:${srv.address().port}/api`;
   const call = async (method, p, b) => {
@@ -137,7 +159,7 @@ const respOf = (b, i = 0) => lastParts(b).filter((p) => p.functionResponse)[i].f
     assert.ok(c.providerTypes.gemini.keyPage.includes('aistudio.google.com'));
     claudeId = c.providers[0].id;
     await assert.rejects(call('POST', '/ai/providers', { provider: 'anthropic', key: 'abc' }), (e) => e.status === 400);
-    await assert.rejects(call('POST', '/ai/providers', { provider: 'openai', key: 'sk-' + 'x'.repeat(40) }), (e) => e.status === 400);
+    await assert.rejects(call('POST', '/ai/providers', { provider: 'mistral', key: 'sk-' + 'x'.repeat(40) }), (e) => e.status === 400);
     await assert.rejects(call('PUT', `/ai/providers/${claudeId}`, { model: 'có dấu cách' }), (e) => e.status === 400);
     await assert.rejects(call('POST', '/ai/tasks', { profileId: 'aaaaaaaaaaaa', prompt: 'x' }), (e) => e.status === 400 || e.status === 404);
     const raw = fs.readFileSync(path.join(dataDir, 'lapb.sqlite'));
@@ -404,6 +426,83 @@ const respOf = (b, i = 0) => lastParts(b).filter((p) => p.functionResponse)[i].f
     assert.ok(d.events.some((e) => e.type === 'info' && /hết lượt/.test(e.text)));
     await call('DELETE', `/ai/providers/${gBad.id}`);
     assert.strictEqual((await call('GET', '/ai/config')).providers.length, 3);
+  });
+
+  // ===================== OpenAI ChatGPT =====================
+  let oA;
+  await step('ChatGPT: thêm khoá, danh sách model (lọc model không trò chuyện), nút Thử', async () => {
+    await assert.rejects(call('POST', '/ai/providers', { provider: 'openai', key: KEY }), (e) => e.status === 400, 'khoá Claude không được nhận là khoá OpenAI');
+    oA = await call('POST', '/ai/providers', { provider: 'openai', key: OKEY });
+    assert.strictEqual(oA.model, 'gpt-5-mini');
+    assert.strictEqual(oA.name, 'ChatGPT · GPT-5 mini');
+    const m = await call('GET', `/ai/providers/${oA.id}/models`);
+    assert.deepStrictEqual(m.models, ['gpt-5', 'gpt-5-mini']);
+    const r = await call('POST', `/ai/providers/${oA.id}/test`);
+    assert.strictEqual(r.reply, 'OK');
+    const raw = fs.readFileSync(path.join(dataDir, 'lapb.sqlite'));
+    assert.ok(!raw.includes(Buffer.from(OKEY)), 'khoá OpenAI phải được mã hoá');
+  });
+
+  const orefs = {};
+  oScenario['[O1]'] = (b, turn) => {
+    switch (turn) {
+      case 0:
+        if (b.messages[0].role !== 'system' || !/LA Profile Browser/.test(b.messages[0].content)) throw new Error('thiếu system');
+        if (b.reasoning_effort !== 'medium') throw new Error('thiếu reasoning_effort');
+        if (!b.tools.some((x) => x.function.name === 'request_approval' && x.function.parameters.type === 'object')) throw new Error('tools sai');
+        return omsg('Mở trang shop.', [ocall('navigate', { url: siteUrl })]);
+      case 1: {
+        if (!String(toolOut(b).output.url).includes('127.0.0.1')) throw new Error('kết quả navigate sai');
+        return omsg(null, [ocall('find', { query: 'Gửi tin nhắn' }), ocall('read_page', { filter: 'interactive' })]);
+      }
+      case 2: {
+        const tree = toolOut(b).output;
+        orefs.msg = tree.match(/textbox "Soạn tin".*\[(ref_\d+)\]/)[1];
+        orefs.gui = tree.match(/button "Gửi tin nhắn" \[(ref_\d+)\]/)[1];
+        return omsg(null, [ocall('request_approval', { action: 'Gửi tin nhắn "Xin chào"', content: 'Xin chào' })]);
+      }
+      case 3:
+        if (!/ĐÃ ĐỒNG Ý/.test(toolOut(b).result)) throw new Error('phải được đồng ý');
+        return omsg(null, [ocall('left_click', { ref: orefs.msg }), ocall('type', { text: 'Xin chào' }), ocall('left_click', { ref: orefs.gui }), ocall('screenshot', {})]);
+      case 4: {
+        const last = b.messages[b.messages.length - 1];
+        if (last.role !== 'user' || !last.content.some((x) => x.type === 'image_url' && x.image_url.url.startsWith('data:image/jpeg;base64,'))) throw new Error('thiếu ảnh chụp');
+        return omsg('ChatGPT: đã gửi lời chào.');
+      }
+      default: return omsg('ChatGPT nghe: ' + b.messages[b.messages.length - 1].content);
+    }
+  };
+  await step('ChatGPT làm việc: đọc trang, xin phép → bấm Gửi, ảnh chụp, nhắn tiếp', async () => {
+    await launcher.start(profile.id);
+    const page = launcher.running.get(profile.id).context.pages()[0];
+    await page.goto('about:blank');
+    const t = await call('POST', '/ai/tasks', { profileId: profile.id, prompt: '[O1] gửi lời chào', providerId: oA.id });
+    assert.strictEqual(t.provider, 'openai');
+    let d = await waitFor(t.id, (x) => x.status === 'waiting');
+    assert.ok(d.pending.title.startsWith('Gửi tin nhắn'));
+    await call('POST', `/ai/tasks/${t.id}/approve`, { approvalId: d.pending.id, ok: true });
+    d = await waitFor(t.id, (x) => x.status === 'idle' || x.status === 'error');
+    assert.strictEqual(d.events[d.events.length - 1].text, 'ChatGPT: đã gửi lời chào.', JSON.stringify(d.events.slice(-3)));
+    assert.strictEqual(await page.title(), 'SENT');
+    assert.strictEqual(d.steps, 7);
+    assert.ok(d.costUsd > 0.002 && d.costUsd < 0.01, `chi phí ${d.costUsd}`);
+    await call('POST', `/ai/tasks/${t.id}/message`, { text: 'Cảm ơn' });
+    await waitFor(t.id, (x) => x.status === 'idle' && x.events[x.events.length - 1].text === 'ChatGPT nghe: Cảm ơn');
+  });
+
+  oScenario['[O2]'] = (b, turn) => (turn === 0 ? omsg(null, [ocall('wait', { seconds: 5 })]) : omsg('ChatGPT nghe: ' + b.messages[b.messages.length - 1].content));
+  await step('ChatGPT: Dừng giữa chừng rồi nhắn tiếp — lịch sử tool_calls vẫn hợp lệ', async () => {
+    const t = await call('POST', '/ai/tasks', { profileId: profile.id, prompt: '[O2] chờ', providerId: oA.id });
+    await waitFor(t.id, (x) => x.steps === 1);
+    await call('POST', `/ai/tasks/${t.id}/stop`);
+    await waitFor(t.id, (x) => x.status === 'stopped');
+    await sleep(300);
+    await call('POST', `/ai/tasks/${t.id}/message`, { text: 'Thôi' });
+    await waitFor(t.id, (x) => x.status === 'idle' && x.events[x.events.length - 1].text === 'ChatGPT nghe: Thôi');
+    const b = oSeen[oSeen.length - 1].body;
+    const ai = b.messages.findIndex((m) => m.tool_calls);
+    assert.strictEqual(b.messages[ai + 1].role, 'tool');
+    assert.strictEqual(b.messages[ai + 1].tool_call_id, b.messages[ai].tool_calls[0].id);
   });
 
   await step('Đóng profile giữa chừng → việc dừng; xoá việc', async () => {

@@ -60,4 +60,17 @@ const MAP = {
   close_tab: { method: 'close_tab', input: (a) => ({ tab_id: String(a.tab_id || '') }) },
 };
 
-module.exports = { DECLARATIONS, MAP };
+// Cùng bộ lệnh ở dạng công cụ của OpenAI (JSON Schema chữ thường).
+function toJsonSchema(x) {
+  if (!x || typeof x !== 'object') return x;
+  if (Array.isArray(x)) return x.map(toJsonSchema);
+  const o = {};
+  for (const [k, v] of Object.entries(x)) o[k] = k === 'type' && typeof v === 'string' ? v.toLowerCase() : toJsonSchema(v);
+  return o;
+}
+const OPENAI_TOOLS = DECLARATIONS.map((d) => ({
+  type: 'function',
+  function: { name: d.name, description: d.description, parameters: d.parameters ? toJsonSchema(d.parameters) : { type: 'object', properties: {} } },
+}));
+
+module.exports = { DECLARATIONS, MAP, OPENAI_TOOLS };
