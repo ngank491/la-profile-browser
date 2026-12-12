@@ -28,25 +28,33 @@ const TIKTOK_FRAME = `${head}
 <div id="ed" hidden><div data-e2e="caption-editor"><div class="public-DraftEditor-content" contenteditable="true" id="cap"></div></div>
 <div>Thời điểm đăng: <label><input type="radio" name="when" value="now" checked id="rNow">Bây giờ</label>
  <label><input type="radio" name="when" value="schedule" id="rSch">Lên lịch</label></div>
-<div id="sch" class="scheduled-picker" hidden>
- <div class="TUXInputBox" id="tp"><span id="tv"></span></div>
- <div class="TUXInputBox" id="dp"><input readonly id="dv"></div>
- <div class="calendar-wrapper" id="cal" hidden><span class="arrow" id="prev">‹</span><span class="month-title" id="mt"></span><span class="arrow" id="next">›</span><div id="days"></div></div>
- <div class="tiktok-timepicker-time-picker-container" id="tpc" hidden><div id="hrs"></div><div id="mins"></div></div>
+<div id="sch" class="css-1q2w3e" hidden>
+ <div class="css-dt9" id="dp" role="button"><svg width="12" height="12"><rect width="12" height="12"/></svg><span class="css-ell" id="dv"></span><svg width="8" height="8"><path d="M0 0"/></svg></div>
+ <div class="css-tm4" id="tp" role="button"><svg width="12" height="12"><circle r="5"/></svg><span id="tv"></span><svg width="8" height="8"><path d="M0 0"/></svg></div>
+ <div class="css-tz7"><span id="tzv"></span></div>
+ <div class="css-pop1" id="cal" hidden><div class="css-hd"><button class="css-b1" id="prev"><svg width="10" height="10"><path d="M0 0"/></svg></button><span id="mt"></span><button class="css-b1" id="next"><svg width="10" height="10"><path d="M0 0"/></svg></button></div>
+  <div class="css-wk"><span>T2</span><span>T3</span><span>T4</span><span>T5</span><span>T6</span><span>T7</span><span>CN</span></div><div class="css-grid" id="days"></div></div>
+ <div class="css-pop2" id="tpc" hidden><div class="css-col" id="hrs" style="height:120px;overflow:auto"></div><div class="css-col" id="mins" style="height:120px;overflow:auto"></div></div>
 </div>
+<div class="css-dur">00:15</div>
 <button data-e2e="post_video_button" id="post" disabled>Đăng</button></div>
 <script>
 const p2=(n)=>String(n).padStart(2,'0');
-let now=new Date(), view=new Date(now.getFullYear(),now.getMonth(),1), sel={y:now.getFullYear(),m:now.getMonth()+1,d:now.getDate(),h:now.getHours(),mi:0};
-const show=()=>{dv.value=sel.y+'-'+p2(sel.m)+'-'+p2(sel.d);tv.textContent=p2(sel.h)+':'+p2(sel.mi)};
+let now=new Date(+(new URLSearchParams(location.search).get("now"))||Date.now()), view=new Date(now.getFullYear(),now.getMonth(),1), sel={y:now.getFullYear(),m:now.getMonth()+1,d:now.getDate(),h:now.getHours(),mi:0};
+const show=()=>{dv.textContent=sel.d+' tháng '+sel.m+', '+sel.y;tv.textContent=p2(sel.h)+':'+p2(sel.mi)};
+{const o=-new Date().getTimezoneOffset();tzv.textContent='(GMT'+(o>=0?'+':'-')+Math.floor(Math.abs(o)/60)+(Math.abs(o)%60?':'+p2(Math.abs(o)%60):'')+') Giờ địa phương'}
 rSch.onchange=()=>{sch.hidden=false;post.textContent='Lên lịch';show()}; rNow.onchange=()=>{sch.hidden=true;post.textContent='Đăng'};
 const today0=new Date(now.getFullYear(),now.getMonth(),now.getDate()), maxD=new Date(today0.getTime()+10*864e5);
-function drawCal(){mt.textContent=(view.getMonth()+1)+'/'+view.getFullYear();days.innerHTML='';const n=new Date(view.getFullYear(),view.getMonth()+1,0).getDate();
- for(let d=1;d<=n;d++){const dt=new Date(view.getFullYear(),view.getMonth(),d);const ok=dt>=today0&&dt<=maxD;const sp=document.createElement('span');sp.className='day '+(ok?'valid':'disabled');sp.textContent=d;
-  sp.onclick=()=>{if(!ok)return;sel.y=dt.getFullYear();sel.m=dt.getMonth()+1;sel.d=d;cal.hidden=true;show()};days.append(sp)}}
+function cell(t,ok,fn){const sp=document.createElement('div');sp.className='css-c'+(ok?'':' css-x');if(!ok)sp.setAttribute('aria-disabled','true');const i=document.createElement('span');i.textContent=t;sp.append(i);sp.onclick=()=>{if(ok)fn()};days.append(sp)}
+function drawCal(){mt.textContent='Tháng '+(view.getMonth()+1)+' '+view.getFullYear();days.innerHTML='';
+ const lead=(new Date(view.getFullYear(),view.getMonth(),1).getDay()+6)%7, prevN=new Date(view.getFullYear(),view.getMonth(),0).getDate();
+ for(let i=lead;i>0;i--)cell(prevN-i+1,false);
+ const n=new Date(view.getFullYear(),view.getMonth()+1,0).getDate();
+ for(let d=1;d<=n;d++){const dt=new Date(view.getFullYear(),view.getMonth(),d);const ok=dt>=today0&&dt<=maxD;cell(d,ok,()=>{sel.y=dt.getFullYear();sel.m=dt.getMonth()+1;sel.d=d;cal.hidden=true;show()})}
+ for(let d=1;(lead+n+d-1)%7;d++)cell(d,false)}
 dp.onclick=()=>{cal.hidden=false;drawCal()}; next.onclick=()=>{view=new Date(view.getFullYear(),view.getMonth()+1,1);drawCal()}; prev.onclick=()=>{view=new Date(view.getFullYear(),view.getMonth()-1,1);drawCal()};
-for(let h=0;h<24;h++){const e=document.createElement('span');e.className='tiktok-timepicker-option-text tiktok-timepicker-left';e.textContent=p2(h);e.onclick=()=>{sel.h=h;show()};hrs.append(e)}
-for(let m=0;m<60;m+=5){const e=document.createElement('span');e.className='tiktok-timepicker-option-text tiktok-timepicker-right';e.textContent=p2(m);e.onclick=()=>{sel.mi=m;show()};mins.append(e)}
+for(let h=0;h<24;h++){const e=document.createElement('div');e.className='css-o';e.textContent=p2(h);e.onclick=()=>{sel.h=h;show()};hrs.append(e)}
+for(let m=0;m<60;m+=5){const e=document.createElement('div');e.className='css-o';e.textContent=p2(m);e.onclick=()=>{sel.mi=m;show()};mins.append(e)}
 tp.onclick=()=>{tpc.hidden=!tpc.hidden}; document.addEventListener('keydown',e=>{if(e.key==='Escape')tpc.hidden=true});
 f.onchange=()=>{ed.hidden=false;pop.hidden=false;cap.textContent=f.files[0].name.replace(/\\.[^.]+$/,'');setTimeout(()=>post.disabled=false,900)};
 pc.onclick=()=>{pop.hidden=true};
