@@ -170,7 +170,7 @@ Tab **📅 Đăng video**: đăng video lên **TikTok, Facebook (thước phim),
 bằng kịch bản cố định (Playwright) — **không dùng AI, không tốn token**.
 
 - **Kênh** = một profile (đã đăng nhập sẵn tài khoản) + một nền tảng + một thư mục video + các khung giờ đăng mỗi ngày.
-- **File mô tả**: mỗi `abc.mp4` kèm `abc.txt` cùng tên (UTF-8). Dòng đầu không bắt buộc: `Tiêu đề: …` (YouTube),
+- **File mô tả**: mỗi `abc.mp4` kèm `abc.txt` cùng tên (UTF-8); không có file hoặc mô tả trống thì lấy tiêu đề video (dòng `Tiêu đề:` hoặc tên file) làm mô tả. Dòng đầu không bắt buộc: `Tiêu đề: …` (YouTube),
   `Giờ đăng: 2026-12-20 19:30`, rồi `---`, phần còn lại là mô tả/hashtag. Không ghi giờ thì video xếp vào khung giờ trống kế tiếp.
 - **Quét thư mục** → xem lại danh sách, sửa giờ → **Lên lịch**. Video đã lên lịch/đã đăng (theo đường dẫn + dung lượng) không bị lên lịch trùng.
 - **Phần mềm tự giữ lịch**: tới giờ thì mở profile, mở trang tải lên của nền tảng, chọn video, điền mô tả, chờ tải lên xong,

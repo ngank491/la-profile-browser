@@ -203,7 +203,7 @@
             <td>${x.existing ? '' : `<input type="checkbox" data-i="${i}" checked aria-label="Chọn">`}</td>
             <td><b>${esc(x.fileName)}</b><div class="muted small">${fmtSize(x.size)}${post.data.platforms[c.platform].needsTitle ? ' · ' + esc(x.title) : ''}</div>
               ${x.warn && !x.existing ? `<div class="warn small">⚠ ${esc(x.warn)}</div>` : ''}</td>
-            <td class="post-desc small">${x.description ? esc(x.description.slice(0, 160)) + (x.description.length > 160 ? '…' : '') : '<span class="muted">(trống)</span>'}</td>
+            <td class="post-desc small">${x.description ? esc(x.description.slice(0, 160)) + (x.description.length > 160 ? '…' : '') : '<span class="muted">(trống)</span>'}${x.descFromTitle && !x.existing ? '<div class="muted">(lấy từ tiêu đề video)</div>' : ''}</td>
             <td>${x.existing ? `<span class="tag ${PJ_STATUS[x.existing.status][1]}">${PJ_STATUS[x.existing.status][0]}</span><div class="muted small">${fmtWhen(x.existing.at)}</div>`
               : `<input type="datetime-local" data-at="${i}" value="${toLocalInput(x.at)}">${x.fixedTime ? '<div class="muted small">giờ theo file mô tả</div>' : ''}`}</td>
           </tr>`).join('')}</tbody>

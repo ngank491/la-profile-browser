@@ -16,13 +16,18 @@ class StepError extends Error {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Chờ tới khi một trong các locator hiện ra; trả về locator đó.
+// Trang chính trước, rồi các khung con (TikTok Studio có lúc đặt trình soạn bài trong iframe).
+const scopes = (page) => { try { return page.frames(); } catch { return [page]; } };
+
+// Chờ tới khi một trong các locator hiện ra (ở trang chính hoặc khung con); trả về locator đó.
 async function firstVisible(page, candidates, timeout, step) {
   const end = Date.now() + timeout;
   for (;;) {
     for (const make of candidates) {
-      const loc = make(page).first();
-      try { if (await loc.isVisible()) return loc; } catch { /* trang đang chuyển */ }
+      for (const sc of scopes(page)) {
+        const loc = make(sc).first();
+        try { if (await loc.isVisible()) return loc; } catch { /* trang đang chuyển */ }
+      }
     }
     if (Date.now() > end) throw new StepError(step, 'không tìm thấy trên trang (nền tảng có thể đã đổi giao diện)');
     await sleep(500);
@@ -32,8 +37,10 @@ async function firstAttached(page, candidates, timeout, step) {
   const end = Date.now() + timeout;
   for (;;) {
     for (const make of candidates) {
-      const loc = make(page).first();
-      try { if (await loc.count()) return loc; } catch { /* trang đang chuyển */ }
+      for (const sc of scopes(page)) {
+        const loc = make(sc).first();
+        try { if (await loc.count()) return loc; } catch { /* trang đang chuyển */ }
+      }
     }
     if (Date.now() > end) throw new StepError(step, 'không tìm thấy ô chọn file');
     await sleep(500);
@@ -50,8 +57,10 @@ async function waitEnabled(page, candidates, timeout, step, onWait) {
   let last = 0;
   for (;;) {
     for (const make of candidates) {
-      const loc = make(page).first();
-      try { if (await loc.isVisible() && await enabled(loc)) return loc; } catch { /* bỏ qua */ }
+      for (const sc of scopes(page)) {
+        const loc = make(sc).first();
+        try { if (await loc.isVisible() && await enabled(loc)) return loc; } catch { /* bỏ qua */ }
+      }
     }
     if (Date.now() > end) throw new StepError(step, `nút vẫn chưa bấm được sau ${Math.round(timeout / 60000)} phút (video tải lên quá lâu hoặc bị nền tảng từ chối)`);
     if (onWait && Date.now() - last > 30000) { last = Date.now(); onWait(); }
@@ -60,10 +69,46 @@ async function waitEnabled(page, candidates, timeout, step, onWait) {
 }
 // Ô soạn thảo dạng contenteditable: xoá chữ cũ (tên file) rồi dán chữ mới.
 async function fillEditable(page, loc, text) {
-  await loc.click();
-  await page.keyboard.press('ControlOrMeta+A');
-  await page.keyboard.press('Backspace');
-  if (text) await page.keyboard.insertText(text);
+  const clear = async () => {
+    await loc.click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.press('Backspace');
+  };
+  await clear();
+  if (!text) return;
+  await page.keyboard.insertText(text);
+  const norm = (x) => String(x || '').replace(/\s+/g, ' ').trim();
+  const got = await loc.innerText().catch(() => '');
+  if (norm(got).includes(norm(text).slice(0, 40))) return;
+  // chưa vào ô => gõ từng phím (chậm hơn nhưng trình soạn thảo nào cũng nhận)
+  await clear();
+  await page.keyboard.type(text, { delay: 5 });
+}
+// Đóng các hộp thoại hay chen ngang (bật kiểm tra nội dung tự động, giới thiệu tính năng mới…). Không bấm nút xác nhận đăng.
+async function dismissPopups(page) {
+  for (const sc of scopes(page)) {
+    for (const name of [/^(Cancel|Huỷ|Hủy|Not now|Để sau|Got it|Đã hiểu|OK|Close|Đóng)$/i]) {
+      const b = sc.locator('[role="dialog"], .TUXModal, [class*="modal" i]').getByRole('button', { name }).first();
+      try { if (await b.isVisible()) { await b.click(); await sleep(400); } } catch { /* bỏ qua */ }
+    }
+  }
+}
+// Mô tả ngắn tình trạng trang để ghi vào lỗi (giúp sửa kịch bản khi nền tảng đổi giao diện).
+async function diagnose(page) {
+  const parts = [];
+  for (const sc of scopes(page)) {
+    try {
+      const d = await sc.evaluate(() => ({
+        url: location.href.slice(0, 90),
+        files: document.querySelectorAll('input[type=file]').length,
+        editors: document.querySelectorAll('[contenteditable="true"]').length,
+        dialogs: document.querySelectorAll('[role=dialog]').length,
+        text: (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').slice(0, 160),
+      }));
+      parts.push(`[${d.url} | file:${d.files} ô soạn:${d.editors} hộp thoại:${d.dialogs} | "${d.text}"]`);
+    } catch { /* khung đã đóng */ }
+  }
+  return parts.join(' ');
 }
 async function notLoggedIn(page, extra = []) {
   const u = page.url();
@@ -86,19 +131,28 @@ async function tiktok(page, job, { log, dryRun, uploadTimeout }) {
   const input = await firstAttached(page, [(p) => p.locator('input[type="file"][accept*="video"]'), (p) => p.locator('input[type="file"]')], 60000, 'Chọn video');
   log(`Tải video lên: ${job.fileName}`);
   await input.setInputFiles(job.file);
-  const editor = await firstVisible(page, [
-    (p) => p.locator('.public-DraftEditor-content'),
-    (p) => p.locator('[data-e2e="caption-editor"] [contenteditable="true"]'),
-    (p) => p.locator('div[contenteditable="true"]'),
-  ], 5 * 60000, 'Ô mô tả');
+  let editor;
+  try {
+    editor = await firstVisible(page, [
+      (p) => p.locator('[data-e2e="caption-editor"] [contenteditable="true"]'),
+      (p) => p.locator('.caption-editor [contenteditable="true"], [class*="caption" i] [contenteditable="true"]'),
+      (p) => p.locator('.public-DraftEditor-content'),
+      (p) => p.locator('[contenteditable="true"][role="combobox"], [contenteditable="true"][role="textbox"]'),
+      (p) => p.locator('[contenteditable="true"]'),
+    ], 5 * 60000, 'Ô mô tả');
+  } catch (e) {
+    throw new StepError('Ô mô tả', `không tìm thấy sau 5 phút (video có thể chưa tải lên, hoặc TikTok đổi giao diện). Tình trạng trang: ${await diagnose(page)}`);
+  }
+  await dismissPopups(page);
   log('Điền mô tả');
-  await fillEditable(page, editor, job.description.slice(0, 4000));
+  await fillEditable(page, editor, (job.description || job.title || '').slice(0, 4000));
   await page.keyboard.press('Escape').catch(() => {}); // đóng gợi ý hashtag
   log('Chờ video tải lên xong…');
   const post = await waitEnabled(page, [
     (p) => p.locator('button[data-e2e="post_video_button"]'),
     (p) => p.getByRole('button', { name: /^(Post|Đăng)$/i }),
   ], uploadTimeout, 'Nút Đăng', () => log('…vẫn đang tải lên'));
+  await dismissPopups(page);
   if (dryRun) { log('Chạy thử: dừng trước khi bấm Đăng'); return { dryRun: true }; }
   log('Bấm Đăng');
   job.clicked = true;
@@ -126,7 +180,7 @@ async function youtube(page, job, { log, dryRun, uploadTimeout }) {
   log('Điền tiêu đề + mô tả');
   await fillEditable(page, title, job.title.slice(0, 100));
   const desc = await firstVisible(page, [(p) => p.locator('#description-textarea #textbox'), (p) => p.locator('#description-container [contenteditable="true"]')], 30000, 'Ô mô tả');
-  await fillEditable(page, desc, job.description.slice(0, 5000));
+  await fillEditable(page, desc, (job.description || job.title || '').slice(0, 5000));
   const kids = await firstVisible(page, [
     (p) => p.locator('tp-yt-paper-radio-button[name="VIDEO_MADE_FOR_KIDS_NOT_MFK"]'),
     (p) => p.locator('[name="VIDEO_MADE_FOR_KIDS_NOT_MFK"]'),
@@ -190,7 +244,7 @@ async function facebook(page, job, { log, dryRun, uploadTimeout }) {
   }
   if (!box) box = await firstVisible(page, textboxes, 30000, 'Ô mô tả');
   log('Điền mô tả');
-  await fillEditable(page, box, job.description.slice(0, 5000));
+  await fillEditable(page, box, (job.description || job.title || '').slice(0, 5000));
   log('Chờ video tải lên xong…');
   const pub = await waitEnabled(page, [(p) => p.getByRole('button', { name: /^(Publish|Đăng|Share|Chia sẻ|Post)$/i })], uploadTimeout, 'Nút Đăng', () => log('…vẫn đang tải lên'));
   if (dryRun) { log('Chạy thử: dừng trước khi bấm Đăng'); return { dryRun: true }; }

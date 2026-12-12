@@ -20,14 +20,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const posted = [];
 const head = '<!doctype html><html><head><meta charset="utf-8"><title>gia lap</title></head><body>';
 const rec = (platform) => `fetch('/posted',{method:'POST',body:JSON.stringify(Object.assign({platform:'${platform}'},window.__rec()))})`;
-const TIKTOK = `${head}
+// TikTok: trình soạn bài trong iframe, có hộp thoại chen ngang, ô mô tả (giống Draft.js) bỏ qua chữ dán không kèm phím
+const TIKTOK = `${head}<h1>TikTok Studio</h1><iframe src="/tiktok/frame" style="width:900px;height:600px"></iframe></body></html>`;
+const TIKTOK_FRAME = `${head}
 <h1>Tải video lên</h1><input type="file" accept="video/*" id="f">
+<div role="dialog" id="pop" hidden><p>Bật kiểm tra nội dung tự động?</p><button id="pc">Huỷ</button><button>Bật</button></div>
 <div id="ed" hidden><div data-e2e="caption-editor"><div class="public-DraftEditor-content" contenteditable="true" id="cap"></div></div>
 <button data-e2e="post_video_button" id="post" disabled>Đăng</button></div>
 <script>
-f.onchange=()=>{ed.hidden=false;cap.textContent=f.files[0].name.replace(/\\.[^.]+$/,'');setTimeout(()=>post.disabled=false,900)};
+f.onchange=()=>{ed.hidden=false;pop.hidden=false;cap.textContent=f.files[0].name.replace(/\\.[^.]+$/,'');setTimeout(()=>post.disabled=false,900)};
+pc.onclick=()=>{pop.hidden=true};
+let kd=0; cap.addEventListener('keydown',()=>{kd=Date.now()}); cap.addEventListener('beforeinput',(e)=>{ if(e.inputType==='insertText'&&Date.now()-kd>50) e.preventDefault(); });
 window.__rec=()=>({caption:cap.innerText,file:f.files[0].name});
-post.onclick=()=>{${rec('tiktok')}.then(()=>location.href='/tiktokstudio/content')};
+post.onclick=()=>{ if(!pop.hidden) return; ${rec('tiktok')}.then(()=>top.location.href='/tiktokstudio/content')};
 </script></body></html>`;
 const YOUTUBE = `${head}
 <input type="file" name="Filedata" id="f">
@@ -77,6 +82,7 @@ pub.onclick=()=>{ if(pub.getAttribute('aria-disabled')==='true')return; ${rec('f
       res.setHeader('content-type', 'text/html; charset=utf-8');
       if (req.url === '/posted') { posted.push(JSON.parse(body)); return res.end('{}'); }
       if (req.url.startsWith('/tiktok/upload')) return res.end(TIKTOK);
+      if (req.url.startsWith('/tiktok/frame')) return res.end(TIKTOK_FRAME);
       if (req.url.startsWith('/tiktokstudio/content')) return res.end(`${head}<h1>Manage your posts</h1>`);
       if (req.url.startsWith('/youtube')) return res.end(YOUTUBE);
       if (req.url.startsWith('/facebook')) return res.end(FACEBOOK);
@@ -156,7 +162,9 @@ pub.onclick=()=>{ if(pub.getAttribute('aria-disabled')==='true')return; ${rec('f
     assert.strictEqual(a1.description, 'Mô tả A1 #sale #shop');
     assert.ok(a2.fixedTime);
     assert.strictEqual(new Date(a2.at).getFullYear(), 2031);
-    assert.match(a3.warn, /Không có file mô tả/);
+    assert.match(a3.warn, /Không có file mô tả.*dùng tiêu đề/);
+    assert.strictEqual(a3.description, 'a3', 'không có mô tả => lấy tiêu đề (tên file)');
+    assert.ok(a3.descFromTitle);
     // a1, a3 vào 2 khung giờ trống liên tiếp, đều trong tương lai, đúng giờ khung
     const t1 = new Date(a1.at); const t3 = new Date(a3.at);
     assert.ok(t1 > Date.now() && t3 > t1);
@@ -187,7 +195,7 @@ pub.onclick=()=>{ if(pub.getAttribute('aria-disabled')==='true')return; ${rec('f
     assert.strictEqual(r.headers.get('content-type'), 'image/jpeg');
   });
 
-  await step('Tới giờ: tự đăng TikTok — tải video, thay chữ cũ bằng mô tả, chờ nút Đăng bấm được', async () => {
+  await step('Tới giờ: tự đăng TikTok — trình soạn trong iframe, đóng hộp thoại chen ngang, ô mô tả không nhận chữ dán => gõ phím', async () => {
     const [a1] = await jobsOf(chT.id);
     await call('PUT', `/posting/jobs/${a1.id}`, { at: new Date(Date.now() - 1000).toISOString() });
     posting.tick();
@@ -243,7 +251,7 @@ pub.onclick=()=>{ if(pub.getAttribute('aria-disabled')==='true')return; ${rec('f
     assert.strictEqual(jr.status, 'done', JSON.stringify(jr.log));
     assert.strictEqual(posted.filter((x) => x.platform === 'tiktok').length, 3);
     const a3post = posted.find((x) => x.file === 'a3.mov');
-    assert.strictEqual(a3post.caption.trim(), '', 'không có file mô tả => xoá chữ tên file, để trống');
+    assert.strictEqual(a3post.caption.trim(), 'a3', 'không có file mô tả => dùng tiêu đề video làm mô tả');
   });
 
   await step('Đã đăng thì không đăng lại; lỡ giờ quá lâu => "Lỡ giờ", không tự đăng', async () => {

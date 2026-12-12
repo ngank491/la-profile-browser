@@ -214,11 +214,13 @@ class PostingManager {
       let warn = '';
       if (txtFile) {
         try { meta = parseDescription(fs.readFileSync(txtFile, 'utf8')); } catch (e) { warn = `File mô tả: ${e.message}`; }
-      } else warn = 'Không có file mô tả cùng tên (.txt)';
+      } else warn = 'Không có file mô tả cùng tên (.txt) — dùng tiêu đề video làm mô tả';
       const key = PostingManager.fileKey(file, stat);
       const prev = used.get(key);
       const item = {
-        file, fileName: n, size: stat.size, hasTxt: !!txtFile, title: (meta.title || base).slice(0, 100), description: meta.description,
+        file, fileName: n, size: stat.size, hasTxt: !!txtFile, title: (meta.title || base).slice(0, 100),
+        // không có file mô tả / mô tả trống => dùng tiêu đề video làm mô tả
+        description: meta.description || (meta.title || base).slice(0, 100), descFromTitle: !meta.description,
         fixedTime: !!meta.at, warn, existing: prev ? { id: prev.id, status: prev.status, at: prev.at } : null,
       };
       if (!prev) {
@@ -272,9 +274,10 @@ class PostingManager {
         id: hex(6), channelId: cid, profileId: c.profileId, platform: c.platform, privacy: c.privacy,
         file, fileName: path.basename(file), fileKey: key, size: stat.size,
         title: String(it.title || path.basename(file, path.extname(file))).trim().slice(0, 100),
-        description: String(it.description || '').slice(0, PLATFORMS[c.platform].maxDesc),
+        description: String(it.description || '').trim() ? String(it.description).slice(0, PLATFORMS[c.platform].maxDesc) : '',
         at: at.toISOString(), status: 'scheduled', attempts: 0, log: [], error: '', createdAt: new Date().toISOString(),
       };
+      if (!job.description) job.description = job.title; // không có mô tả => lấy tiêu đề video
       keys.add(key);
       st.jobs.push(job);
       created.push(job.id);
