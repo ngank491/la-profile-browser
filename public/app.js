@@ -110,8 +110,23 @@
     sel.innerHTML = '<option value="">— chọn profile —</option>' + state.profiles.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
     sel.value = cur;
     $('.post-yt', f).hidden = f.platform.value !== 'youtube';
+    const nat = post.data && post.data.platforms[f.platform.value] && post.data.platforms[f.platform.value].native;
+    f.mode.querySelector('[value="native"]').disabled = !nat;
+    if (!nat) f.mode.value = 'app';
+    const pf = f.platform.selectedOptions[0].textContent.split(' ')[0];
+    $('.post-mode-hint', f).innerHTML = !nat
+      ? 'YouTube: phần mềm tự đăng lúc tới giờ, máy và phần mềm phải đang mở.'
+      : f.mode.value === 'native'
+        ? `Tải video lên ${pf} ngay và đặt giờ trên ${pf}; tới giờ ${pf} tự đăng, <b>không cần mở máy</b>. Hẹn trước tối đa ${nat.days} ngày (video xa hơn sẽ được tải lên khi còn ${nat.days} ngày, lúc đó cần mở phần mềm).${f.platform.value === 'facebook' ? ' Facebook: chỉ <b>Trang</b> (hoặc chế độ chuyên nghiệp) mới hẹn giờ được thước phim.' : ''}`
+        : 'Tới giờ phần mềm mới mở profile và đăng — máy và phần mềm phải đang mở.';
+    $('.post-fixed', f).hidden = f.timeMode.value !== 'fixed';
+    $('.post-random', f).hidden = f.timeMode.value !== 'random';
   }
-  $('#post-ch-form').platform.addEventListener('change', renderPostForm);
+  ['platform', 'mode', 'timeMode'].forEach((n) => $('#post-ch-form')[n].addEventListener('change', renderPostForm));
+  function timingText(c) {
+    if (c.timeMode === 'random') return `ngẫu nhiên ${c.winFrom}–${c.winTo}, ${c.perMin === c.perMax ? c.perMin : c.perMin + '–' + c.perMax} video/ngày, cách ${c.gapMin === c.gapMax ? c.gapMin : c.gapMin + '–' + c.gapMax} ngày`;
+    return (c.slots || []).join(', ') + (c.jitter ? ` (±${c.jitter} phút)` : '');
+  }
   function renderPostChannels() {
     const box = $('#post-channels');
     if (!post.data.channels.length) { box.innerHTML = '<p class="muted small">Chưa có kênh nào. Thêm kênh ở ô bên dưới: mỗi kênh = một profile đã đăng nhập + một nền tảng + một thư mục video.</p>'; return; }
@@ -119,7 +134,8 @@
       <button class="post-ch ${c.id === post.sel ? 'active' : ''} ${c.enabled === false ? 'off' : ''}" data-cid="${c.id}">
         <span class="post-pf pf-${c.platform}">${esc(post.data.platforms[c.platform].label)}</span>
         <span class="post-ch-name">${esc(c.name)}</span>
-        <span class="muted small">${esc(c.profileName)} · ${c.slots.join(', ')}</span>
+        <span class="muted small">${esc(c.profileName)} · ${esc(timingText(c))}</span>
+        <span class="muted small">${c.mode === 'native' ? '⏰ hẹn giờ trên ' + esc(post.data.platforms[c.platform].label) : '🖥 phần mềm tự đăng'}</span>
         <span class="muted small">${c.scheduled} chờ đăng · ${c.done} đã đăng${c.enabled === false ? ' · <b>đang tạm dừng</b>' : ''}</span>
       </button>`).join('');
   }
@@ -145,7 +161,9 @@
   $('#post-ch-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
-    const body = { name: f.name.value, profileId: f.profileId.value, platform: f.platform.value, folder: f.folder.value, slots: f.slots.value, privacy: f.privacy.value };
+    const body = { name: f.name.value, profileId: f.profileId.value, platform: f.platform.value, folder: f.folder.value, privacy: f.privacy.value, mode: f.mode.value, timeMode: f.timeMode.value };
+    if (f.timeMode.value === 'random') Object.assign(body, { winFrom: f.winFrom.value, winTo: f.winTo.value, perMin: +f.perMin.value, perMax: +f.perMax.value, gapMin: +f.gapMin.value, gapMax: +f.gapMax.value });
+    else Object.assign(body, { slots: f.slots.value, jitter: +f.jitter.value || 0 });
     try {
       if (post.editing) { await api('PUT', '/posting/channels/' + post.editing, body); toast('Đã lưu kênh', 'ok'); }
       else { const c = await api('POST', '/posting/channels', body); post.sel = c.id; toast('Đã thêm kênh — đang quét thư mục', 'ok'); }
@@ -159,7 +177,10 @@
     if (!c) return;
     post.editing = c.id;
     const f = $('#post-ch-form');
-    f.name.value = c.name; f.profileId.value = c.profileId; f.platform.value = c.platform; f.folder.value = c.folder; f.slots.value = c.slots.join(', '); f.privacy.value = c.privacy || 'public';
+    f.name.value = c.name; f.profileId.value = c.profileId; f.platform.value = c.platform; f.folder.value = c.folder; f.privacy.value = c.privacy || 'public';
+    f.mode.value = c.mode || 'app'; f.timeMode.value = c.timeMode || 'fixed';
+    f.slots.value = (c.slots || []).join(', '); f.jitter.value = c.jitter || 0;
+    for (const k of ['winFrom', 'winTo', 'perMin', 'perMax', 'gapMin', 'gapMax']) if (c[k] !== undefined) f[k].value = c[k];
     renderPostForm();
     $('#post-ch-title').textContent = '✎ Sửa kênh ' + c.name;
     $('#btn-post-ch-save').textContent = 'Lưu kênh';
@@ -184,7 +205,7 @@
     card.hidden = !c;
     if (!c) return;
     $('#post-scan-title').textContent = `${post.data.platforms[c.platform].label} · ${c.name}`;
-    $('#post-scan-meta').innerHTML = `Profile <b>${esc(c.profileName)}</b> · thư mục <code>${esc(c.folder)}</code> · khung giờ ${c.slots.join(', ')}
+    $('#post-scan-meta').innerHTML = `Profile <b>${esc(c.profileName)}</b> · thư mục <code>${esc(c.folder)}</code> · ${esc(timingText(c))} · ${c.mode === 'native' ? '⏰ hẹn giờ trên ' + esc(post.data.platforms[c.platform].label) : '🖥 phần mềm tự đăng'}
       · <a href="#" id="post-ch-toggle">${c.enabled === false ? 'Bật lại kênh' : 'Tạm dừng kênh'}</a>`;
     $('#post-ch-toggle').onclick = async (e) => {
       e.preventDefault();
@@ -205,7 +226,7 @@
               ${x.warn && !x.existing ? `<div class="warn small">⚠ ${esc(x.warn)}</div>` : ''}</td>
             <td class="post-desc small">${x.description ? esc(x.description.slice(0, 160)) + (x.description.length > 160 ? '…' : '') : '<span class="muted">(trống)</span>'}${x.descFromTitle && !x.existing ? '<div class="muted">(lấy từ tiêu đề video)</div>' : ''}</td>
             <td>${x.existing ? `<span class="tag ${PJ_STATUS[x.existing.status][1]}">${PJ_STATUS[x.existing.status][0]}</span><div class="muted small">${fmtWhen(x.existing.at)}</div>`
-              : `<input type="datetime-local" data-at="${i}" value="${toLocalInput(x.at)}">${x.fixedTime ? '<div class="muted small">giờ theo file mô tả</div>' : ''}`}</td>
+              : `<input type="datetime-local" data-at="${i}" value="${toLocalInput(x.at)}"${c.mode === 'native' ? ' step="300"' : ''}>${x.fixedTime ? '<div class="muted small">giờ theo file mô tả</div>' : ''}`}</td>
           </tr>`).join('')}</tbody>
       </table></div>
       ${fresh.length ? '<div class="row"><span class="spacer"></span><button class="btn primary" id="btn-post-schedule">📅 Lên lịch các video đã chọn</button></div>' : ''}`;
@@ -237,15 +258,18 @@
     $('#btn-post-all').hidden = !ch;
     if (!jobs.length) { box.innerHTML = `<p class="muted small">${f === 'done' ? 'Chưa có video nào đã đăng.' : 'Không có video nào đang chờ.'}</p>`; return; }
     box.innerHTML = `<div class="tablewrap post-wrap"><table class="grid post-table"><thead><tr><th>Giờ đăng</th><th>Video</th><th>Kênh</th><th>Trạng thái</th><th></th></tr></thead><tbody>${jobs.map((j) => {
-      const [label, cls] = PJ_STATUS[j.status];
+      let [label, cls] = PJ_STATUS[j.status];
+      const pfl = esc(j.platformLabel);
+      if (j.status === 'done' && j.native) [label, cls] = Date.parse(j.at) > Date.now() ? [`Đã hẹn trên ${pfl}`, 'tag-ok'] : [`Đã đăng (hẹn trên ${pfl})`, 'tag-ok'];
+      if (j.status === 'scheduled' && j.mode === 'native') label = j.uploadFrom ? 'Chờ tải lên' : 'Chờ tải lên + hẹn giờ';
       const last = j.log && j.log.length ? j.log[j.log.length - 1].text : '';
       return `<tr>
-        <td class="nowrap">${fmtWhen(j.status === 'done' ? j.doneAt : j.at)}</td>
+        <td class="nowrap">${fmtWhen(j.status === 'done' && !j.native ? j.doneAt : j.at)}${j.uploadFrom ? `<div class="muted small">tải lên từ ${fmtWhen(j.uploadFrom)}</div>` : ''}${j.runAfter && j.status === 'scheduled' ? `<div class="muted small">thử lại ${fmtWhen(j.runAfter)}</div>` : ''}</td>
         <td><a href="#" data-open="${j.id}"><b>${esc(j.fileName)}</b></a>${j.url ? ` · <a href="${esc(j.url)}" target="_blank" rel="noopener">xem</a>` : ''}</td>
         <td><span class="post-pf pf-${j.platform}">${esc(j.platformLabel)}</span> ${esc(j.channelName)}<div class="muted small">${esc(j.profileName)}</div></td>
         <td><span class="tag ${cls}">${label}</span>${j.error ? `<div class="err small">${esc(j.error)}</div>` : (j.status === 'running' && last ? `<div class="muted small">${esc(last)}</div>` : '')}</td>
         <td class="nowrap post-acts">
-          ${['scheduled', 'failed', 'missed'].includes(j.status) ? `<button class="btn small" data-run="${j.id}" title="Đăng ngay bây giờ">▶ Đăng ngay</button>
+          ${['scheduled', 'failed', 'missed'].includes(j.status) ? `<button class="btn small" data-run="${j.id}" title="${j.mode === 'native' ? 'Tải lên và hẹn giờ ngay bây giờ (quá sát giờ thì đăng luôn)' : 'Đăng ngay bây giờ'}">▶ ${j.mode === 'native' && Date.parse(j.at) > Date.now() ? 'Tải lên ngay' : 'Đăng ngay'}</button>
             <button class="btn small ghost" data-dry="${j.id}" title="Chạy hết các bước nhưng không bấm Đăng — để kiểm tra profile đã đăng nhập và kịch bản còn khớp giao diện">Chạy thử</button>` : ''}
           ${j.status === 'running' ? `<button class="btn small danger" data-cancel="${j.id}">Huỷ</button>` : ''}
           ${['scheduled', 'failed', 'missed'].includes(j.status) ? `<button class="btn small ghost danger" data-cancel="${j.id}" title="Bỏ khỏi lịch">✕</button>` : ''}
@@ -260,7 +284,8 @@
     try {
       if (t.dataset.open) return openPostJob(t.dataset.open);
       if (t.dataset.run) {
-        if (!confirm('Đăng video này ngay bây giờ?')) return;
+        const jj = post.data.jobs.find((x) => x.id === t.dataset.run);
+        if (!confirm(jj && jj.mode === 'native' && Date.parse(jj.at) > Date.now() ? `Tải video lên và hẹn giờ trên ${jj.platformLabel} ngay bây giờ?` : 'Đăng video này ngay bây giờ?')) return;
         await api('POST', `/posting/jobs/${t.dataset.run}/run`, {}); toast('Bắt đầu đăng', 'ok');
       }
       if (t.dataset.dry) { await api('POST', `/posting/jobs/${t.dataset.dry}/run`, { dryRun: true }); toast('Đang chạy thử — sẽ dừng trước nút Đăng', 'ok'); }

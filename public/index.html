@@ -97,7 +97,31 @@
               <label>Thư mục video
                 <div class="row"><input name="folder" placeholder="D:\Video\Shop A"><button type="button" class="btn small" id="btn-post-pick">Chọn…</button></div>
               </label>
-              <label>Khung giờ đăng mỗi ngày <input name="slots" placeholder="08:00, 19:30"></label>
+              <label class="post-mode">Cách đăng
+                <select name="mode">
+                  <option value="native">⏰ Hẹn giờ trên nền tảng</option>
+                  <option value="app">🖥 Phần mềm tự đăng lúc tới giờ</option>
+                </select>
+              </label>
+              <p class="muted small post-mode-hint"></p>
+              <label>Giờ đăng
+                <select name="timeMode"><option value="fixed">Khung giờ cố định</option><option value="random">Ngẫu nhiên (giờ + ngày)</option></select>
+              </label>
+              <div class="post-fixed">
+                <label>Khung giờ mỗi ngày <input name="slots" placeholder="08:00, 19:30"></label>
+                <label>Lệch ngẫu nhiên ± phút <input name="jitter" type="number" min="0" max="120" value="0"></label>
+              </div>
+              <div class="post-random" hidden>
+                <div class="ai-2col">
+                  <label>Từ giờ <input name="winFrom" type="time" value="08:00"></label>
+                  <label>Đến giờ <input name="winTo" type="time" value="22:00"></label>
+                  <label>Video/ngày: từ <input name="perMin" type="number" min="1" max="10" value="1"></label>
+                  <label>đến <input name="perMax" type="number" min="1" max="10" value="2"></label>
+                  <label>Cách nhau: từ … ngày <input name="gapMin" type="number" min="1" max="14" value="1"></label>
+                  <label>đến … ngày <input name="gapMax" type="number" min="1" max="14" value="2"></label>
+                </div>
+                <p class="muted small">Ví dụ 1–2 video/ngày, cách nhau 1–2 ngày: có hôm đăng, có hôm nghỉ, giờ mỗi lần khác nhau (bước 5 phút). Bấm "Quét thư mục" lại để xếp ngẫu nhiên lại.</p>
+              </div>
               <label class="post-yt">Chế độ hiển thị YouTube
                 <select name="privacy"><option value="public">Công khai</option><option value="unlisted">Không công khai</option><option value="private">Riêng tư</option></select>
               </label>

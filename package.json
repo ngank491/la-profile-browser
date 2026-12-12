@@ -1,7 +1,7 @@
 {
   "name": "la-profile-browser",
   "productName": "LA Profile Browser",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Quản lý nhiều profile trình duyệt cách ly, proxy riêng, fingerprint nhất quán. Bởi Linh Anh Digital.",
   "author": {
     "name": "Linh Anh Digital",

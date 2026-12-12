@@ -18,7 +18,7 @@ Dùng để quản lý các tài khoản mạng xã hội và shop **của chín
 npm install
 node src/cli.js --data ./data            # http://127.0.0.1:47800/#token=...
 xvfb-run -a node src/cli.js --data ./data # trên server Linux không có màn hình
-npm test                                  # 95 bước: toàn luồng, fingerprint, cập nhật, ShardX, trợ lý AI, đăng video (headless)
+npm test                                  # 103 bước: toàn luồng, fingerprint, cập nhật, ShardX, trợ lý AI, đăng video (headless)
 npm run dist:win                          # đóng gói zip Windows -> dist/
 ```
 
@@ -169,17 +169,27 @@ Tab **🤖 Trợ lý AI**: giao việc bằng tiếng Việt, AI (Claude, ChatGP
 Tab **📅 Đăng video**: đăng video lên **TikTok, Facebook (thước phim), YouTube** theo lịch cho nhiều profile cùng lúc,
 bằng kịch bản cố định (Playwright) — **không dùng AI, không tốn token**.
 
-- **Kênh** = một profile (đã đăng nhập sẵn tài khoản) + một nền tảng + một thư mục video + các khung giờ đăng mỗi ngày.
+- **Kênh** = một profile (đã đăng nhập sẵn tài khoản) + một nền tảng + một thư mục video + cách đăng + kiểu giờ đăng.
+- **Cách đăng** (từ 0.9.0):
+  - **⏰ Hẹn giờ trên nền tảng** (TikTok, Facebook — mặc định): phần mềm tải video lên ngay và đặt giờ trong TikTok Studio /
+    Facebook; tới giờ nền tảng tự đăng, **không cần mở máy**. TikTok hẹn trước tối đa 10 ngày, Facebook 29 ngày (giờ theo bước 5 phút);
+    video hẹn xa hơn được tải lên khi còn trong giới hạn (lúc đó phần mềm cần đang mở). Không kịp tải lên trước giờ (máy tắt…)
+    thì phần mềm tự đăng lúc tới giờ. Ngày/giờ đặt xong được **đọc lại**; khác giờ cần hẹn thì dừng, không bấm Lên lịch.
+    Giờ tính theo múi giờ của profile. Facebook chỉ hẹn giờ được thước phim của **Trang** (hoặc chế độ chuyên nghiệp).
+  - **🖥 Phần mềm tự đăng lúc tới giờ** (YouTube luôn dùng cách này): máy và phần mềm phải đang mở.
+- **Kiểu giờ đăng**: khung giờ cố định mỗi ngày (có thể **lệch ngẫu nhiên ± phút**), hoặc **ngẫu nhiên**: giờ ngẫu nhiên trong khoảng
+  (vd 08:00–22:00, bước 5 phút, cách nhau ≥ 60 phút), số video mỗi ngày ngẫu nhiên (vd 1–2), ngày đăng cách nhau ngẫu nhiên (vd 1–3 ngày).
+  Quét thư mục lại để xếp ngẫu nhiên lại; lần lên lịch sau nối tiếp sau video cuối.
 - **File mô tả**: mỗi `abc.mp4` kèm `abc.txt` cùng tên (UTF-8); không có file hoặc mô tả trống thì lấy tiêu đề video (dòng `Tiêu đề:` hoặc tên file) làm mô tả. Dòng đầu không bắt buộc: `Tiêu đề: …` (YouTube),
   `Giờ đăng: 2026-12-20 19:30`, rồi `---`, phần còn lại là mô tả/hashtag. Không ghi giờ thì video xếp vào khung giờ trống kế tiếp.
 - **Quét thư mục** → xem lại danh sách, sửa giờ → **Lên lịch**. Video đã lên lịch/đã đăng (theo đường dẫn + dung lượng) không bị lên lịch trùng.
-- **Phần mềm tự giữ lịch**: tới giờ thì mở profile, mở trang tải lên của nền tảng, chọn video, điền mô tả, chờ tải lên xong,
-  bấm Đăng; xong tự đóng profile (nếu nó tự mở). TikTok/Facebook đăng ngay lúc tới giờ; YouTube chọn Công khai / Không công khai / Riêng tư theo kênh.
-  **Máy và phần mềm phải đang mở lúc tới giờ.** Trễ quá *thời gian cho phép* → "Lỡ giờ", chờ người dùng bấm đăng.
+- **Chạy**: mở profile, mở trang tải lên của nền tảng, chọn video, điền mô tả, (hẹn giờ), chờ tải lên xong, bấm Đăng / Lên lịch;
+  xong tự đóng profile (nếu nó tự mở). YouTube chọn Công khai / Không công khai / Riêng tư theo kênh.
+  Cách "phần mềm tự đăng": trễ quá *thời gian cho phép* → "Lỡ giờ", chờ người dùng bấm đăng.
 - **Song song**: tối đa *N* profile cùng lúc (Cài đặt đăng, mặc định 2); một profile chỉ đăng một video một lúc.
-- **Lỗi**: lỗi trước khi bấm Đăng (chưa đăng nhập, mạng, tải lên chậm…) tự thử lại 1 lần sau 10 phút; nhật ký từng bước + ảnh chụp màn hình;
+- **Lỗi**: lỗi trước khi bấm Đăng (chưa đăng nhập, mạng, tải lên chậm…) tự thử lại 1 lần sau 10 phút (giữ nguyên giờ đăng); nhật ký từng bước + ảnh chụp màn hình;
   tab lỗi được giữ lại để xem. Lỗi sau khi đã bấm Đăng, hoặc phần mềm tắt giữa chừng → **không tự đăng lại** (tránh đăng trùng).
-- **Chạy thử**: chạy hết các bước nhưng dừng trước nút Đăng — kiểm tra profile đã đăng nhập và kịch bản còn khớp giao diện.
+- **Chạy thử**: chạy hết các bước (kể cả chọn ngày/giờ hẹn) nhưng dừng trước nút Đăng / Lên lịch — kiểm tra profile đã đăng nhập và kịch bản còn khớp giao diện.
   (YouTube: video thành bản nháp, xoá tay nếu không cần.)
 - **Giao diện nền tảng hay đổi**: kịch bản tìm phần tử theo nhiều cách và báo rõ bước nào không tìm thấy; khi đó cần cập nhật phần mềm.
 - Kịch bản ở `src/core/posting/platforms.js`, lịch ở `src/core/posting/index.js`; test với trang giả lập: `test/posting.js`.
@@ -195,7 +205,7 @@ API (cùng token): `GET /api/posting`, `PUT /api/posting/settings`, `POST|PUT|DE
 3. ✅ Nút cập nhật phần mềm (0.4.0).
 4. 🧪 Lõi ShardX tuỳ chọn (0.5.0, bản thử).
 5. ✅ Trợ lý AI giai đoạn 1 (0.6.0): giao việc cho một profile, hỏi duyệt, giới hạn bước/chi phí. 0.6.1: thêm Google Gemini, danh sách khoá AI tự chuyển khi lỗi. 0.6.2: thêm ChatGPT (khoá API OpenAI). 0.6.3: đăng nhập tài khoản ChatGPT.
-6. ✅ Đăng video theo lịch TikTok / Facebook / YouTube cho nhiều profile (0.8.0).
+6. ✅ Đăng video theo lịch TikTok / Facebook / YouTube cho nhiều profile (0.8.0); hẹn giờ trên nền tảng + giờ/ngày ngẫu nhiên (0.9.0).
 7. Trợ lý AI giai đoạn 2: việc mẫu, chạy qua nhiều profile, hẹn giờ.
 8. Chế độ server: chạy trên VM Linux (Xvfb + noVNC) để điều khiển từ xa.
 

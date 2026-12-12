@@ -26,12 +26,32 @@ const TIKTOK_FRAME = `${head}
 <h1>Tải video lên</h1><input type="file" accept="video/*" id="f">
 <div role="dialog" id="pop" hidden><p>Bật kiểm tra nội dung tự động?</p><button id="pc">Huỷ</button><button>Bật</button></div>
 <div id="ed" hidden><div data-e2e="caption-editor"><div class="public-DraftEditor-content" contenteditable="true" id="cap"></div></div>
+<div>Thời điểm đăng: <label><input type="radio" name="when" value="now" checked id="rNow">Bây giờ</label>
+ <label><input type="radio" name="when" value="schedule" id="rSch">Lên lịch</label></div>
+<div id="sch" hidden>
+ <div class="date-picker-input" id="dp"><input readonly id="dv"></div>
+ <div class="calendar-wrapper" id="cal" hidden><span class="arrow" id="prev">‹</span><span class="month-title" id="mt"></span><span class="arrow" id="next">›</span><div id="days"></div></div>
+ <div class="time-picker-input" id="tp"><span id="tv"></span></div>
+ <div class="tiktok-timepicker-time-picker-container" id="tpc" hidden><div id="hrs"></div><div id="mins"></div></div>
+</div>
 <button data-e2e="post_video_button" id="post" disabled>Đăng</button></div>
 <script>
+const p2=(n)=>String(n).padStart(2,'0');
+let now=new Date(), view=new Date(now.getFullYear(),now.getMonth(),1), sel={y:now.getFullYear(),m:now.getMonth()+1,d:now.getDate(),h:now.getHours(),mi:0};
+const show=()=>{dv.value=sel.y+'-'+p2(sel.m)+'-'+p2(sel.d);tv.textContent=p2(sel.h)+':'+p2(sel.mi)};
+rSch.onchange=()=>{sch.hidden=false;post.textContent='Lên lịch';show()}; rNow.onchange=()=>{sch.hidden=true;post.textContent='Đăng'};
+const today0=new Date(now.getFullYear(),now.getMonth(),now.getDate()), maxD=new Date(today0.getTime()+10*864e5);
+function drawCal(){mt.textContent=(view.getMonth()+1)+'/'+view.getFullYear();days.innerHTML='';const n=new Date(view.getFullYear(),view.getMonth()+1,0).getDate();
+ for(let d=1;d<=n;d++){const dt=new Date(view.getFullYear(),view.getMonth(),d);const ok=dt>=today0&&dt<=maxD;const sp=document.createElement('span');sp.className='day '+(ok?'valid':'disabled');sp.textContent=d;
+  sp.onclick=()=>{if(!ok)return;sel.y=dt.getFullYear();sel.m=dt.getMonth()+1;sel.d=d;cal.hidden=true;show()};days.append(sp)}}
+dp.onclick=()=>{cal.hidden=false;drawCal()}; next.onclick=()=>{view=new Date(view.getFullYear(),view.getMonth()+1,1);drawCal()}; prev.onclick=()=>{view=new Date(view.getFullYear(),view.getMonth()-1,1);drawCal()};
+for(let h=0;h<24;h++){const e=document.createElement('span');e.className='tiktok-timepicker-option-text tiktok-timepicker-left';e.textContent=p2(h);e.onclick=()=>{sel.h=h;show()};hrs.append(e)}
+for(let m=0;m<60;m+=5){const e=document.createElement('span');e.className='tiktok-timepicker-option-text tiktok-timepicker-right';e.textContent=p2(m);e.onclick=()=>{sel.mi=m;show()};mins.append(e)}
+tp.onclick=()=>{tpc.hidden=!tpc.hidden}; document.addEventListener('keydown',e=>{if(e.key==='Escape')tpc.hidden=true});
 f.onchange=()=>{ed.hidden=false;pop.hidden=false;cap.textContent=f.files[0].name.replace(/\\.[^.]+$/,'');setTimeout(()=>post.disabled=false,900)};
 pc.onclick=()=>{pop.hidden=true};
 let kd=0; cap.addEventListener('keydown',()=>{kd=Date.now()}); cap.addEventListener('beforeinput',(e)=>{ if(e.inputType==='insertText'&&Date.now()-kd>50) e.preventDefault(); });
-window.__rec=()=>({caption:cap.innerText,file:f.files[0].name});
+window.__rec=()=>({caption:cap.innerText,file:f.files[0].name,scheduled:rSch.checked?new Date(sel.y,sel.m-1,sel.d,sel.h,sel.mi).toISOString():null});
 post.onclick=()=>{ if(!pop.hidden) return; ${rec('tiktok')}.then(()=>top.location.href='/tiktokstudio/content')};
 </script></body></html>`;
 const YOUTUBE = `${head}
@@ -63,12 +83,26 @@ const FACEBOOK = `${head}
 <div id="s1" hidden><div role="button" tabindex="0" id="n1">Tiếp</div></div>
 <div id="s2" hidden><div role="button" tabindex="0" id="n2">Tiếp</div></div>
 <div id="s3" hidden><div role="textbox" contenteditable="true" aria-label="Mô tả thước phim" id="tb"></div>
+<div role="button" tabindex="0" id="opts">Tùy chọn lên lịch</div>
 <div role="button" tabindex="0" id="pub" aria-disabled="true">Đăng</div></div>
+<div role="dialog" id="dlg" hidden>
+ <div role="radio" aria-checked="true" tabindex="0" id="rn">Đăng ngay</div><div role="radio" aria-checked="false" tabindex="0" id="rs">Lên lịch</div>
+ <div id="fwhen" hidden><input id="fd" placeholder="dd/mm/yyyy" aria-label="Ngày">
+  <div role="spinbutton" tabindex="0" aria-label="giờ" id="sh">12</div>:<div role="spinbutton" tabindex="0" aria-label="phút" id="sm">00</div>
+  <div role="spinbutton" tabindex="0" aria-label="buổi SA/CH" id="sp">SA</div></div>
+ <div role="button" tabindex="0" id="dok">Lên lịch</div>
+</div>
 <script>
+let fsch=false;
+opts.onclick=()=>{dlg.hidden=false}; rs.onclick=()=>{rs.setAttribute('aria-checked','true');rn.setAttribute('aria-checked','false');document.getElementById('fwhen').hidden=false};
+for(const el of [sh,sm]){let buf='';el.addEventListener('focus',()=>{buf=''});el.addEventListener('keydown',e=>{if(/^\\d$/.test(e.key)){buf=(buf+e.key).slice(-2);el.textContent=buf.padStart(2,'0');e.preventDefault()}})}
+sp.addEventListener('keydown',e=>{if(e.key==='ArrowUp'||e.key==='ArrowDown'){sp.textContent=sp.textContent==='SA'?'CH':'SA';e.preventDefault()}});
+dok.onclick=()=>{fsch=rs.getAttribute('aria-checked')==='true';dlg.hidden=true;if(fsch)pub.textContent='Lên lịch'};
+const fsIso=()=>{const [d,m,y]=fd.value.split('/').map(Number);let h=+sh.textContent%12;if(sp.textContent==='CH')h+=12;return new Date(y,m-1,d,h,+sm.textContent).toISOString()};
 f.onchange=()=>{s1.hidden=false;setTimeout(()=>pub.setAttribute('aria-disabled','false'),1200)};
 n1.onclick=()=>{s1.hidden=true;s2.hidden=false};
 n2.onclick=()=>{s2.hidden=true;s3.hidden=false};
-window.__rec=()=>({caption:tb.innerText,file:f.files[0].name});
+window.__rec=()=>({caption:tb.innerText,file:f.files[0].name,scheduled:fsch?fsIso():null});
 pub.onclick=()=>{ if(pub.getAttribute('aria-disabled')==='true')return; ${rec('facebook')}.then(()=>{s3.innerHTML='<p>Thước phim của bạn đang được xử lý</p>'})};
 </script></body></html>`;
 
@@ -144,10 +178,11 @@ pub.onclick=()=>{ if(pub.getAttribute('aria-disabled')==='true')return; ${rec('f
     await assert.rejects(call('POST', '/posting/channels', { name: 'x', profileId: p1.id, platform: 'tiktok', folder: 'video', slots: '08:00' }), /đường dẫn đầy đủ/);
     await assert.rejects(call('POST', '/posting/channels', { name: 'x', profileId: p1.id, platform: 'tiktok', folder: vids, slots: '25:00' }), /HH:MM/);
     await assert.rejects(call('POST', '/posting/channels', { name: 'x', profileId: 'ffffffffffff', platform: 'tiktok', folder: vids, slots: '08:00' }), /Chọn profile/);
-    chT = await call('POST', '/posting/channels', { name: 'TikTok A', profileId: p1.id, platform: 'tiktok', folder: vids, slots: '19:30, 8:00' });
+    chT = await call('POST', '/posting/channels', { name: 'TikTok A', profileId: p1.id, platform: 'tiktok', folder: vids, slots: '19:30, 8:00', mode: 'app' });
+    assert.strictEqual(chT.mode, 'app');
     assert.deepStrictEqual(chT.slots, ['08:00', '19:30']);
     chY = await call('POST', '/posting/channels', { name: 'YouTube A', profileId: p1.id, platform: 'youtube', folder: vids, slots: ['09:00'], privacy: 'unlisted' });
-    chF = await call('POST', '/posting/channels', { name: 'Facebook B', profileId: p2.id, platform: 'facebook', folder: vids, slots: ['10:00'] });
+    chF = await call('POST', '/posting/channels', { name: 'Facebook B', profileId: p2.id, platform: 'facebook', folder: vids, slots: ['10:00'], mode: 'app' });
     const o = await call('GET', '/posting');
     assert.strictEqual(o.channels.length, 3);
     assert.strictEqual(o.channels[0].profileName, 'Shop A');
@@ -272,11 +307,144 @@ pub.onclick=()=>{ if(pub.getAttribute('aria-disabled')==='true')return; ${rec('f
     let j = await waitJob(b1.id, (x) => x.status !== 'running' && x.attempts === 1);
     assert.strictEqual(j.status, 'scheduled');
     assert.match(j.error, /chưa đăng nhập TikTok.*tự thử lại/);
-    assert.ok(Date.parse(j.at) - Date.now() > 9 * 60000);
+    assert.strictEqual(j.at, b1.at, 'thử lại không đổi giờ đăng');
+    assert.ok(Date.parse(j.runAfter) - Date.now() > 9 * 60000, 'hẹn lần chạy lại sau ~10 phút');
     await call('POST', `/posting/jobs/${b1.id}/run`, {});
     j = await waitJob(b1.id, (x) => x.status !== 'running' && x.attempts === 2);
     assert.strictEqual(j.status, 'failed');
     process.env.LAPB_POST_TIKTOK_URL = `${S}/tiktok/upload`;
+  });
+
+  const { PostingManager: PM } = require('../src/core/posting');
+  await step('Quyết định chạy: hẹn giờ trên nền tảng tải lên trong 10 ngày trước giờ đăng; quá sát => tự đăng lúc tới giờ', async () => {
+    const now = Date.now(); const H = 3600e3; const D = 86400e3;
+    const n = (dt) => PM.plan({ mode: 'native', platform: 'tiktok', at: new Date(now + dt).toISOString() }, now, 180);
+    assert.deepStrictEqual(n(11 * D), { due: false }, 'xa hơn 10 ngày: chờ');
+    assert.deepStrictEqual(n(9 * D), { due: true, native: true });
+    assert.deepStrictEqual(n(H), { due: true, native: true });
+    assert.deepStrictEqual(n(10 * 60e3), { due: false }, 'còn 10 phút: không kịp hẹn, chờ tới giờ');
+    assert.deepStrictEqual(n(-60e3), { due: true, native: false }, 'tới giờ mà chưa tải lên: tự đăng luôn');
+    assert.deepStrictEqual(n(-5 * H), { missed: true });
+    const fb = PM.plan({ mode: 'native', platform: 'facebook', at: new Date(now + 20 * D).toISOString() }, now, 180);
+    assert.deepStrictEqual(fb, { due: true, native: true }, 'Facebook hẹn trước được tới 28 ngày');
+    assert.deepStrictEqual(PM.plan({ mode: 'app', platform: 'tiktok', at: new Date(now + H).toISOString() }, now, 180), { due: false });
+    assert.deepStrictEqual(PM.plan({ mode: 'native', platform: 'tiktok', at: new Date(now + H).toISOString(), runAfter: new Date(now + 60e3).toISOString() }, now, 180), { due: false }, 'đang chờ thử lại');
+  });
+
+  const p3 = await call('POST', '/profiles', { name: 'Shop C' });
+  const p4 = await call('POST', '/profiles', { name: 'Shop D' });
+  const nv = fs.mkdtempSync(path.join(os.tmpdir(), 'lapb-nv-'));
+  for (let i = 1; i <= 8; i++) fs.writeFileSync(path.join(nv, `n${i}.mp4`), Buffer.alloc(1000 + i, i));
+  let chNT; let chNF;
+  await step('Kênh hẹn giờ: TikTok/Facebook mặc định hẹn giờ trên nền tảng, YouTube luôn là phần mềm tự đăng', async () => {
+    chNT = await call('POST', '/posting/channels', { name: 'TT hẹn', profileId: p3.id, platform: 'tiktok', folder: nv, slots: '20:00' });
+    assert.strictEqual(chNT.mode, 'native');
+    chNF = await call('POST', '/posting/channels', { name: 'FB hẹn', profileId: p4.id, platform: 'facebook', folder: nv, slots: '21:00', mode: 'native' });
+    assert.strictEqual(chNF.mode, 'native');
+    const y = await call('POST', '/posting/channels', { name: 'YT', profileId: p3.id, platform: 'youtube', folder: nv, slots: '09:00', mode: 'native' });
+    assert.strictEqual(y.mode, 'app');
+    await call('DELETE', `/posting/channels/${y.id}`);
+  });
+
+  const at5 = (ms) => new Date(Math.ceil(ms / 300000) * 300000).toISOString();
+  await step('TikTok hẹn giờ: tải lên ngay, chọn Lên lịch, chọn ngày + giờ (bước 5 phút), đọc lại đúng rồi mới bấm', async () => {
+    const at = at5(Date.now() + 2 * 86400e3 + 3 * 3600e3); // 2 ngày nữa => lịch phải chọn đúng ngày (có thể sang tháng sau)
+    await call('POST', `/posting/channels/${chNT.id}/schedule`, { items: [{ file: path.join(nv, 'n1.mp4'), description: 'hẹn TT', at }] });
+    const [j0] = await jobsOf(chNT.id);
+    assert.strictEqual(j0.mode, 'native');
+    posting.tick();
+    const j = await waitJob(j0.id, (x) => x.status === 'done' || x.status === 'failed');
+    assert.strictEqual(j.status, 'done', JSON.stringify(j.log));
+    assert.ok(j.native && j.confirmed);
+    const p = posted.find((x) => x.platform === 'tiktok' && x.file === 'n1.mp4');
+    assert.strictEqual(p.scheduled, at, 'TikTok nhận đúng giờ hẹn');
+    assert.strictEqual(p.caption, 'hẹn TT');
+    assert.ok(j.log.some((l) => /không cần mở máy/.test(l.text)));
+  });
+
+  await step('TikTok: giờ lệch bước 5 phút được làm tròn; video hẹn xa hơn 10 ngày chờ, "Tải lên ngay" báo rõ', async () => {
+    const far = new Date(Date.now() + 15 * 86400e3); far.setMinutes(32, 0, 0);
+    await call('POST', `/posting/channels/${chNT.id}/schedule`, { items: [{ file: path.join(nv, 'n2.mp4'), at: far.toISOString() }] });
+    const j = (await jobsOf(chNT.id)).find((x) => x.fileName === 'n2.mp4');
+    assert.strictEqual(new Date(j.at).getMinutes(), 30, 'làm tròn 32 => 30');
+    assert.ok(j.uploadFrom, 'có mốc bắt đầu tải lên');
+    posting.tick(); await sleep(300);
+    assert.strictEqual((await job(j.id)).status, 'scheduled', 'chưa tới lúc tải lên');
+    await assert.rejects(call('POST', `/posting/jobs/${j.id}/run`, {}), /tối đa 10 ngày/);
+  });
+
+  await step('Chạy thử video hẹn xa: thử bộ chọn ngày/giờ với mốc trong giới hạn, không bấm Lên lịch', async () => {
+    const j = (await jobsOf(chNT.id)).find((x) => x.fileName === 'n2.mp4');
+    const before = posted.length;
+    await call('POST', `/posting/jobs/${j.id}/run`, { dryRun: true });
+    const d = await waitJob(j.id, (x) => x.status !== 'running' && x.lastDryRun);
+    assert.strictEqual(d.status, 'scheduled', JSON.stringify(d.log));
+    assert.ok(d.log.some((l) => /chạy thử với mốc/.test(l.text)));
+    assert.ok(d.log.some((l) => /Đã đặt giờ/.test(l.text)), 'đã đặt được ngày giờ');
+    assert.strictEqual(posted.length, before);
+    assert.strictEqual(d.at, j.at, 'giờ đăng thật không đổi');
+  });
+
+  await step('Facebook hẹn giờ: mở Tùy chọn lên lịch, ngày dd/mm/yyyy, giờ 12h + SA/CH, xác nhận, bấm Lên lịch', async () => {
+    const t = new Date(Date.now() + 86400e3); t.setHours(21, 35, 0, 0);
+    await call('POST', `/posting/channels/${chNF.id}/schedule`, { items: [{ file: path.join(nv, 'n3.mp4'), description: 'hẹn FB', at: t.toISOString() }] });
+    const [j0] = await jobsOf(chNF.id);
+    posting.tick();
+    const j = await waitJob(j0.id, (x) => x.status === 'done' || x.status === 'failed');
+    assert.strictEqual(j.status, 'done', JSON.stringify(j.log));
+    assert.ok(j.native);
+    const p = posted.find((x) => x.platform === 'facebook' && x.file === 'n3.mp4');
+    assert.strictEqual(p.scheduled, t.toISOString(), 'Facebook nhận đúng 21:35 (9:35 CH)');
+    assert.strictEqual(p.caption, 'hẹn FB');
+  });
+
+  await step('Giờ + ngày ngẫu nhiên: trong khoảng giờ, bước 5 phút, số video/ngày và số ngày cách nhau đúng giới hạn', async () => {
+    const c = await call('POST', '/posting/channels', { name: 'Ngẫu nhiên', profileId: p4.id, platform: 'tiktok', folder: nv, mode: 'native',
+      timeMode: 'random', winFrom: '09:00', winTo: '11:00', perMin: 1, perMax: 2, gapMin: 2, gapMax: 3 });
+    await assert.rejects(call('POST', '/posting/channels', { name: 'x', profileId: p4.id, platform: 'tiktok', folder: nv, timeMode: 'random', winFrom: '22:00', winTo: '02:00' }), /30 phút/);
+    await assert.rejects(call('POST', '/posting/channels', { name: 'x', profileId: p4.id, platform: 'tiktok', folder: nv, timeMode: 'random', perMin: 3, perMax: 1 }), /phải ≥/);
+    for (let round = 0; round < 5; round++) {
+      const sc = await call('POST', `/posting/channels/${c.id}/scan`);
+      const times = sc.items.map((x) => new Date(x.at));
+      assert.strictEqual(times.length, 8);
+      const byDay = new Map();
+      for (const t of times) {
+        const m = t.getHours() * 60 + t.getMinutes();
+        assert.ok(m >= 540 && m <= 660, `trong 09:00–11:00: ${t}`);
+        assert.strictEqual(t.getMinutes() % 5, 0);
+        assert.ok(t.getTime() > Date.now() + 39 * 60000, 'đủ thời gian tải lên trước khi hẹn');
+        const k = new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime();
+        byDay.set(k, (byDay.get(k) || []).concat(t.getTime()));
+      }
+      const days = [...byDay.keys()].sort((a, b) => a - b);
+      for (const k of days) {
+        const v = byDay.get(k).sort((a, b) => a - b);
+        assert.ok(v.length <= 2, 'tối đa 2 video/ngày');
+        for (let i = 1; i < v.length; i++) assert.ok(v[i] - v[i - 1] >= 60 * 60000, 'cách nhau ≥ 60 phút');
+      }
+      for (let i = 1; i < days.length; i++) {
+        const gap = Math.round((days[i] - days[i - 1]) / 86400e3);
+        assert.ok(gap >= 2 && gap <= 3, `ngày đăng cách nhau 2–3 ngày, được ${gap}`);
+      }
+    }
+    // lên lịch rồi quét tiếp: nối tiếp sau video cuối, không trùng
+    const sc = await call('POST', `/posting/channels/${c.id}/scan`);
+    await call('POST', `/posting/channels/${c.id}/schedule`, { items: sc.items.slice(4, 6) });
+    const sc2 = await call('POST', `/posting/channels/${c.id}/scan`);
+    const last = Math.max(...(await jobsOf(c.id)).map((x) => Date.parse(x.at)));
+    const fresh = sc2.items.filter((x) => !x.existing);
+    assert.strictEqual(fresh.length, 6);
+    const lastDay = new Date(last); lastDay.setHours(0, 0, 0, 0);
+    for (const x of fresh) assert.ok(Date.parse(x.at) >= lastDay.getTime() + 2 * 86400e3, 'nối tiếp sau ngày đăng cuối ≥ 2 ngày');
+    await call('DELETE', `/posting/channels/${c.id}`);
+  });
+
+  await step('Khung giờ cố định ± lệch ngẫu nhiên', async () => {
+    const c = await call('POST', '/posting/channels', { name: 'Lệch', profileId: p4.id, platform: 'facebook', folder: nv, mode: 'app', slots: '10:00', jitter: 15 });
+    const sc = await call('POST', `/posting/channels/${c.id}/scan`);
+    const mins = sc.items.map((x) => { const t = new Date(x.at); return t.getHours() * 60 + t.getMinutes(); });
+    assert.ok(mins.every((m) => m >= 585 && m <= 615 && m % 5 === 0), mins.join(','));
+    await call('DELETE', `/posting/channels/${c.id}`);
   });
 
   await step('Huỷ, xoá việc; xoá kênh giữ lịch sử đã đăng; tạm dừng kênh thì không chạy', async () => {
@@ -321,6 +489,7 @@ pub.onclick=()=>{ if(pub.getAttribute('aria-disabled')==='true')return; ${rec('f
   await launcher.stopAll();
   srv.close(); site.close();
   fs.rmSync(vids, { recursive: true, force: true });
+  fs.rmSync(nv, { recursive: true, force: true });
   const ok = results.filter((r) => r[0] === 'OK  ').length;
   console.log(`\n${ok}/${results.length} bước đạt`);
   process.exit(process.exitCode || 0);

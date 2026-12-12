@@ -14,6 +14,11 @@ const KEEP_DONE = 500; // giữ tối đa chừng này việc đã xong / đã h
 const TICK_MS = 15000;
 const hex = (n) => crypto.randomBytes(n).toString('hex');
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const toMin = (hhmm) => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
+const randInt = (a, b) => a + crypto.randomInt(b - a + 1);
+// làm tròn mốc thời gian tới bước phút (TikTok chỉ hẹn theo bước 5 phút)
+const roundStep = (ms, step) => { const q = step * 60000; return Math.round(ms / q) * q; };
+const nativeOf = (j) => (j.mode === 'native' && PLATFORMS[j.platform] && PLATFORMS[j.platform].native) || null;
 
 // "2026-12-12 19:00", "2026-12-12T19:00", "12/12/2026 19:00" (giờ máy) => Date
 function parseLocal(s) {
@@ -66,8 +71,12 @@ class PostingManager {
     if (changed) this._save(st);
   }
 
-  start() { if (!this.timer) { this.timer = setInterval(() => this.tick(), TICK_MS); this.timer.unref?.(); setTimeout(() => this.tick(), 3000).unref?.(); } }
-  stop() { clearInterval(this.timer); this.timer = null; }
+  start() {
+    if (this.timer) return;
+    this.timer = setInterval(() => this.tick(), TICK_MS); this.timer.unref?.();
+    this.first = setTimeout(() => this.tick(), 3000); this.first.unref?.();
+  }
+  stop() { clearInterval(this.timer); clearTimeout(this.first); this.timer = null; this.first = null; }
 
   // ---------- dữ liệu ----------
   _state() {
@@ -86,13 +95,15 @@ class PostingManager {
   _jobOut(j, st) {
     const ch = st.channels.find((c) => c.id === j.channelId);
     const p = this.store.getProfile(j.profileId);
-    return { ...j, channelName: ch ? ch.name : '(đã xoá kênh)', profileName: p ? p.name : '(đã xoá profile)', platformLabel: PLATFORMS[j.platform].label, hasShot: fs.existsSync(this._shotPath(j.id)) };
+    const nat = nativeOf(j);
+    const uploadFrom = nat && j.status === 'scheduled' && Date.parse(j.at) - nat.maxAhead > Date.now() ? new Date(Date.parse(j.at) - nat.maxAhead).toISOString() : null;
+    return { ...j, uploadFrom, channelName: ch ? ch.name : '(đã xoá kênh)', profileName: p ? p.name : '(đã xoá profile)', platformLabel: PLATFORMS[j.platform].label, hasShot: fs.existsSync(this._shotPath(j.id)) };
   }
   overview() {
     const st = this._state();
     return {
       settings: st.settings,
-      platforms: Object.fromEntries(Object.entries(PLATFORMS).map(([k, v]) => [k, { label: v.label, needsTitle: v.needsTitle, maxDesc: v.maxDesc }])),
+      platforms: Object.fromEntries(Object.entries(PLATFORMS).map(([k, v]) => [k, { label: v.label, needsTitle: v.needsTitle, maxDesc: v.maxDesc, native: v.native ? { days: v.native.days, step: v.native.step } : null }])),
       channels: st.channels.map((c) => {
         const p = this.store.getProfile(c.profileId);
         const jobs = st.jobs.filter((j) => j.channelId === c.id);
@@ -145,7 +156,27 @@ class PostingManager {
       if (!st.isDirectory()) throw httpError(400, 'Đường dẫn không phải thư mục');
       c.folder = path.resolve(f);
     }
-    if (b.slots !== undefined || !cur.id) {
+    if (b.mode !== undefined || !cur.id) {
+      const nat = PLATFORMS[c.platform].native;
+      c.mode = b.mode === 'native' || (b.mode === undefined && nat) ? 'native' : 'app';
+      if (c.mode === 'native' && !nat) c.mode = 'app'; // YouTube: phần mềm tự đăng
+    } else if (c.mode === 'native' && !PLATFORMS[c.platform].native) c.mode = 'app';
+    if (b.timeMode !== undefined || !cur.id) c.timeMode = b.timeMode === 'random' ? 'random' : 'fixed';
+    const intIn = (v, lo, hi, msg) => { const n = Number(v); if (!Number.isInteger(n) || n < lo || n > hi) throw httpError(400, msg); return n; };
+    if (c.timeMode === 'random') {
+      const from = String(b.winFrom ?? c.winFrom ?? '08:00').trim(); const to = String(b.winTo ?? c.winTo ?? '22:00').trim();
+      for (const x of [from, to]) if (!TIME_RE.test(x)) throw httpError(400, `Giờ "${x}" không đúng dạng HH:MM`);
+      if (toMin(to) - toMin(from) < 30) throw httpError(400, 'Khoảng giờ ngẫu nhiên phải dài ít nhất 30 phút (và không qua nửa đêm)');
+      c.winFrom = from; c.winTo = to;
+      c.perMin = intIn(b.perMin ?? c.perMin ?? 1, 1, 10, 'Số video mỗi ngày từ 1 đến 10');
+      c.perMax = intIn(b.perMax ?? c.perMax ?? c.perMin, 1, 10, 'Số video mỗi ngày từ 1 đến 10');
+      if (c.perMax < c.perMin) throw httpError(400, 'Số video mỗi ngày: "đến" phải ≥ "từ"');
+      c.gapMin = intIn(b.gapMin ?? c.gapMin ?? 1, 1, 14, 'Số ngày cách nhau từ 1 đến 14 (1 = ngày nào cũng đăng)');
+      c.gapMax = intIn(b.gapMax ?? c.gapMax ?? c.gapMin, 1, 14, 'Số ngày cách nhau từ 1 đến 14 (1 = ngày nào cũng đăng)');
+      if (c.gapMax < c.gapMin) throw httpError(400, 'Số ngày cách nhau: "đến" phải ≥ "từ"');
+    }
+    if (b.jitter !== undefined || !cur.id) c.jitter = intIn(b.jitter ?? 0, 0, 120, 'Lệch ngẫu nhiên từ 0 đến 120 phút');
+    if (c.timeMode === 'fixed' && (b.slots !== undefined || !cur.slots)) {
       const arr = (Array.isArray(b.slots) ? b.slots : String(b.slots || '').split(/[\s,;]+/)).map((x) => String(x).trim()).filter(Boolean)
         .map((x) => (/^\d:\d\d$/.test(x) ? `0${x}` : x));
       if (!arr.length) throw httpError(400, 'Nhập ít nhất một khung giờ đăng, vd 08:00, 19:30');
@@ -175,7 +206,7 @@ class PostingManager {
     // việc chưa chạy đi theo profile / chế độ hiển thị mới của kênh
     for (const j of st.jobs) {
       if (j.channelId === cid && ['scheduled', 'failed', 'missed'].includes(j.status)) {
-        j.profileId = st.channels[i].profileId; j.platform = st.channels[i].platform; j.privacy = st.channels[i].privacy;
+        j.profileId = st.channels[i].profileId; j.platform = st.channels[i].platform; j.privacy = st.channels[i].privacy; j.mode = st.channels[i].mode;
       }
     }
     this._save(st);
@@ -200,8 +231,9 @@ class PostingManager {
     try { names = fs.readdirSync(c.folder); } catch { throw httpError(400, `Không đọc được thư mục ${c.folder}`); }
     const vids = names.filter((n) => VIDEO_EXT.has(path.extname(n).toLowerCase())).sort((a, b) => a.localeCompare(b, 'vi', { numeric: true })).slice(0, 500);
     const used = new Map(st.jobs.filter((j) => j.channelId === cid && j.status !== 'cancelled').map((j) => [j.fileKey, j]));
-    const taken = new Set(st.jobs.filter((j) => j.channelId === cid && ['scheduled', 'running', 'failed', 'missed'].includes(j.status)).map((j) => j.at));
-    const slotIter = this._slots(c, taken);
+    const busy = st.jobs.filter((j) => j.channelId === cid && (['scheduled', 'running', 'failed', 'missed'].includes(j.status) || (j.status === 'done' && Date.parse(j.at) > Date.now())));
+    const taken = new Set(busy.map((j) => j.at));
+    const slotIter = c.timeMode === 'random' ? this._randomTimes(c, busy.map((j) => Date.parse(j.at))) : this._slots(c, taken);
     const items = [];
     for (const n of vids) {
       const file = path.join(c.folder, n);
@@ -224,8 +256,11 @@ class PostingManager {
         fixedTime: !!meta.at, warn, existing: prev ? { id: prev.id, status: prev.status, at: prev.at } : null,
       };
       if (!prev) {
-        const at = meta.at && meta.at.getTime() > Date.now() ? meta.at.toISOString() : slotIter.next().value;
-        if (meta.at && meta.at.getTime() <= Date.now()) item.warn = `Giờ đăng trong file đã qua — xếp vào khung giờ kế tiếp${item.warn ? `; ${item.warn}` : ''}`;
+        const nat = c.mode === 'native' ? PLATFORMS[c.platform].native : null;
+        const fileAt = meta.at && meta.at.getTime() > Date.now() + (nat ? nat.minLead + 10 * 60000 : 0)
+          ? new Date(nat ? roundStep(meta.at.getTime(), nat.step) : meta.at.getTime()).toISOString() : null;
+        const at = fileAt || slotIter.next().value;
+        if (meta.at && !fileAt) item.warn = `Giờ đăng trong file đã qua (hoặc quá sát để hẹn giờ) — xếp vào khung giờ kế tiếp${item.warn ? `; ${item.warn}` : ''}`;
         item.at = at;
         if (!meta.at) taken.add(at);
       }
@@ -234,20 +269,57 @@ class PostingManager {
     }
     return { channel: c, items };
   }
-  // Các mốc giờ trống kế tiếp theo khung giờ của kênh (bắt đầu sau 10 phút nữa).
+  // Mốc sớm nhất được xếp: hẹn giờ trên nền tảng cần thời gian tải lên + khoảng tối thiểu của nền tảng.
+  _startMs(c) {
+    const nat = c.mode === 'native' ? PLATFORMS[c.platform].native : null;
+    return Date.now() + (nat ? nat.minLead + 20 * 60000 : 10 * 60000);
+  }
+  // Các mốc giờ trống kế tiếp theo khung giờ cố định của kênh (± lệch ngẫu nhiên nếu có).
   * _slots(c, taken) {
-    const start = Date.now() + 10 * 60000;
+    const start = this._startMs(c);
+    const step = c.mode === 'native' ? (PLATFORMS[c.platform].native || {}).step || 1 : 1;
+    const jit = c.jitter || 0;
     const day = new Date(start);
     day.setHours(0, 0, 0, 0);
     for (let d = 0; d < 3650; d++) {
       for (const s of c.slots) {
         const [h, m] = s.split(':').map(Number);
-        const t = new Date(day.getFullYear(), day.getMonth(), day.getDate() + d, h, m);
-        const iso = t.toISOString();
-        if (t.getTime() < start || taken.has(iso)) continue;
+        let ms = new Date(day.getFullYear(), day.getMonth(), day.getDate() + d, h, m).getTime();
+        if (jit) ms += randInt(-jit, jit) * 60000;
+        ms = roundStep(ms, Math.max(step, jit ? 5 : 1));
+        const iso = new Date(ms).toISOString();
+        if (ms < start || taken.has(iso)) continue;
         taken.add(iso);
         yield iso;
       }
+    }
+  }
+  // Giờ + ngày ngẫu nhiên: mỗi ngày đăng chọn ngẫu nhiên perMin..perMax video, giờ ngẫu nhiên trong khoảng winFrom–winTo
+  // (bước 5 phút, cách nhau ít nhất 60 phút nếu đủ chỗ); ngày đăng kế tiếp cách gapMin..gapMax ngày.
+  * _randomTimes(c, existing) {
+    const start = this._startMs(c);
+    const ex = existing.filter((x) => !Number.isNaN(x)).sort((a, b) => a - b);
+    const day0 = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d; };
+    const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+    const last = ex.length ? ex[ex.length - 1] : null;
+    // tiếp nối sau video cuối đã có lịch, nếu không thì bắt đầu từ hôm nay
+    let day = last && last >= start ? addDays(day0(last), randInt(c.gapMin, c.gapMax)) : day0(start);
+    const a = toMin(c.winFrom); const b = toMin(c.winTo);
+    const slots = []; for (let m = Math.ceil(a / 5) * 5; m <= b; m += 5) slots.push(m);
+    for (let i = 0; i < 3650; i++) {
+      const want = randInt(c.perMin, c.perMax);
+      const spacing = Math.min(60, Math.floor((b - a) / Math.max(1, want)));
+      const mins = [];
+      for (let tries = 0; mins.length < want && tries < 300; tries++) {
+        const m = slots[crypto.randomInt(slots.length)];
+        if (mins.every((x) => Math.abs(x - m) >= spacing)) mins.push(m);
+      }
+      const out = mins.sort((x, y) => x - y)
+        .map((m) => new Date(day.getFullYear(), day.getMonth(), day.getDate(), Math.floor(m / 60), m % 60).getTime())
+        .filter((ms) => ms >= start && ex.every((e) => Math.abs(e - ms) >= 30 * 60000));
+      for (const ms of out) { ex.push(ms); yield new Date(ms).toISOString(); }
+      // hôm nay hết chỗ (đã qua giờ) => thử ngày mai, không tính là một ngày đăng
+      day = addDays(day, out.length ? randInt(c.gapMin, c.gapMax) : 1);
     }
   }
 
@@ -268,10 +340,12 @@ class PostingManager {
       try { stat = fs.statSync(file); } catch { throw httpError(400, `Không thấy file ${path.basename(file)}`); }
       const key = PostingManager.fileKey(file, stat);
       if (keys.has(key)) continue; // đã lên lịch / đã đăng
-      const at = new Date(it.at);
+      const nat = c.mode === 'native' ? PLATFORMS[c.platform].native : null;
+      let at = new Date(it.at);
       if (Number.isNaN(at.getTime())) throw httpError(400, `Giờ đăng không hợp lệ cho ${path.basename(file)}`);
+      if (nat) at = new Date(roundStep(at.getTime(), nat.step));
       const job = {
-        id: hex(6), channelId: cid, profileId: c.profileId, platform: c.platform, privacy: c.privacy,
+        id: hex(6), channelId: cid, profileId: c.profileId, platform: c.platform, privacy: c.privacy, mode: c.mode || 'app',
         file, fileName: path.basename(file), fileKey: key, size: stat.size,
         title: String(it.title || path.basename(file, path.extname(file))).trim().slice(0, 100),
         description: String(it.description || '').trim() ? String(it.description).slice(0, PLATFORMS[c.platform].maxDesc) : '',
@@ -297,9 +371,11 @@ class PostingManager {
     if (b.at !== undefined) {
       const at = new Date(b.at);
       if (Number.isNaN(at.getTime())) throw httpError(400, 'Giờ đăng không hợp lệ');
-      j.at = at.toISOString();
+      const nat = nativeOf(j);
+      j.at = new Date(nat ? roundStep(at.getTime(), nat.step) : at.getTime()).toISOString();
       j.status = 'scheduled';
       j.error = '';
+      delete j.runAfter;
     }
     if (b.title !== undefined) j.title = String(b.title).trim().slice(0, 100);
     if (b.description !== undefined) j.description = String(b.description).slice(0, PLATFORMS[j.platform].maxDesc);
@@ -332,7 +408,24 @@ class PostingManager {
     if (j.status === 'done' && !dryRun) throw httpError(409, 'Video này đã đăng rồi');
     if (j.status === 'cancelled' && !dryRun) throw httpError(409, 'Video đã huỷ — xoá đi rồi quét thư mục lên lịch lại');
     if ([...this.running.values()].some((r) => r.profileId === j.profileId)) throw httpError(409, 'Profile này đang đăng video khác — chờ xong');
-    this._run(j.id, { dryRun, manual: true });
+    // hẹn giờ trên nền tảng: còn đủ thời gian thì tải lên + hẹn giờ; quá sát giờ thì đăng luôn
+    const nat = nativeOf(j);
+    let native = false;
+    if (nat) {
+      const left = Date.parse(j.at) - Date.now();
+      if (left > nat.maxAhead && !dryRun) {
+        throw httpError(409, `${PLATFORMS[j.platform].label} chỉ cho hẹn trước tối đa ${nat.days} ngày — phần mềm sẽ tự tải lên từ ${new Date(Date.parse(j.at) - nat.maxAhead).toLocaleString('vi-VN')}`);
+      }
+      native = left >= nat.minLead;
+    }
+    // chạy thử video còn xa hơn giới hạn hẹn giờ: thử bộ chọn ngày/giờ với một mốc trong giới hạn (2 ngày nữa, cùng giờ)
+    let atOverride = null;
+    if (dryRun && nat && Date.parse(j.at) - Date.now() > nat.maxAhead) {
+      const d = new Date(j.at); const n = new Date(Date.now() + 2 * 86400000);
+      n.setHours(d.getHours(), d.getMinutes(), 0, 0);
+      atOverride = n.toISOString();
+    }
+    this._run(j.id, { dryRun, manual: true, native, atOverride });
     return this._jobOut(this._job(this._state(), jid), this._state());
   }
   _shotPath(jid) { return path.join(this.shotDir, `${jid}.jpg`); }
@@ -349,20 +442,39 @@ class PostingManager {
     let changed = false;
     const busyProfiles = new Set([...this.running.values()].map((r) => r.profileId));
     const enabledCh = new Set(st.channels.filter((c) => c.enabled !== false).map((c) => c.id));
-    for (const j of st.jobs.filter((x) => x.status === 'scheduled' && Date.parse(x.at) <= now).sort((a, b) => a.at.localeCompare(b.at))) {
+    for (const j of st.jobs.filter((x) => x.status === 'scheduled').sort((a, b) => a.at.localeCompare(b.at))) {
       if (!enabledCh.has(j.channelId)) continue;
-      if (now - Date.parse(j.at) > st.settings.lateMinutes * 60000) {
+      const plan = PostingManager.plan(j, now, st.settings.lateMinutes);
+      if (plan.missed) {
         j.status = 'missed';
-        j.error = `Lỡ giờ đăng (phần mềm không chạy lúc ${new Date(j.at).toLocaleString('vi-VN')}) — bấm "Đăng ngay" hoặc đổi giờ`;
+        j.error = `Lỡ giờ đăng (phần mềm không chạy lúc ${new Date(j.at).toLocaleString('vi-VN')}${nativeOf(j) ? ', cũng không kịp tải lên để hẹn giờ trước đó' : ''}) — bấm "Đăng ngay" hoặc đổi giờ`;
         changed = true;
         continue;
       }
+      if (!plan.due) continue;
       if (this.running.size >= st.settings.concurrency) break;
       if (busyProfiles.has(j.profileId)) continue;
       busyProfiles.add(j.profileId);
-      this._run(j.id, {});
+      this._run(j.id, { native: plan.native });
     }
     if (changed) this._save(st);
+  }
+
+  // Việc đã tới lúc chạy chưa, và chạy kiểu nào:
+  //  - hẹn giờ trên nền tảng: tải lên khi giờ đăng còn ≤ maxAhead và ≥ minLead;
+  //    lỡ mất khoảng đó (máy tắt…) thì phần mềm tự đăng lúc tới giờ như cách thường;
+  //  - phần mềm tự đăng: chạy khi tới giờ, trễ quá lateMinutes thì "Lỡ giờ".
+  static plan(j, now, lateMinutes) {
+    const at = Date.parse(j.at);
+    if (j.runAfter && now < Date.parse(j.runAfter)) return { due: false };
+    const nat = nativeOf(j);
+    if (nat) {
+      if (at - now > nat.maxAhead) return { due: false };
+      if (at - now >= nat.minLead) return { due: true, native: true };
+    }
+    if (now < at) return { due: false };
+    if (now - at > lateMinutes * 60000) return { missed: true };
+    return { due: true, native: false };
   }
 
   _update(jid, fn) {
@@ -394,18 +506,21 @@ class PostingManager {
     return { context: r.context, opened, cdp: null };
   }
 
-  async _run(jid, { dryRun = false }) {
+  async _run(jid, { dryRun = false, native = false, atOverride = null }) {
     const st = this._state();
     const j = st.jobs.find((x) => x.id === jid);
     const prevStatus = j.status;
-    const ctl = { profileId: j.profileId, job: { ...j, clicked: false }, cancel: false };
+    const ctl = { profileId: j.profileId, job: { ...j, at: atOverride || j.at, clicked: false, native }, cancel: false };
     this.running.set(jid, ctl);
     j.status = 'running';
     j.startedAt = new Date().toISOString();
     j.error = '';
     j.dryRun = !!dryRun;
     if (!dryRun) j.attempts = (j.attempts || 0) + 1;
-    j.log = [...(j.log || []).slice(-20), { at: j.startedAt, text: dryRun ? '— Chạy thử (không bấm Đăng) —' : `— Bắt đầu đăng (lần ${j.attempts}) —` }];
+    const what = native ? `tải lên + hẹn giờ trên ${PLATFORMS[j.platform].label} lúc ${new Date(j.at).toLocaleString('vi-VN')}` : 'đăng';
+    j.log = [...(j.log || []).slice(-20), { at: j.startedAt, text: dryRun ? `— Chạy thử ${what} (không bấm nút cuối) —` : `— Bắt đầu ${what} (lần ${j.attempts}) —` }];
+    if (!dryRun) delete j.runAfter;
+    if (atOverride) j.log.push({ at: j.startedAt, text: `Giờ đăng còn xa hơn giới hạn hẹn giờ — chạy thử với mốc ${new Date(atOverride).toLocaleString('vi-VN')}` });
     this._save(st);
     const log = (t) => this._log(jid, t);
     let page = null;
@@ -432,7 +547,9 @@ class PostingManager {
     }
     if (handle && handle.cdp) await handle.cdp.close().catch(() => {});
     if (handle && handle.opened && !error) {
-      const more = this._state().jobs.some((x) => x.profileId === j.profileId && x.id !== jid && x.status === 'scheduled' && Date.parse(x.at) - Date.now() < 10 * 60000);
+      const st2 = this._state();
+      const more = st2.jobs.some((x) => x.profileId === j.profileId && x.id !== jid && x.status === 'scheduled'
+        && PostingManager.plan(x, Date.now() + 10 * 60000, st2.settings.lateMinutes).due);
       if (!more) await this.launcher.stop(j.profileId).catch(() => {});
     }
     this.running.delete(jid);
@@ -446,9 +563,10 @@ class PostingManager {
         x.error = ctl.job.clicked ? `${msg} — ĐÃ bấm Đăng, kiểm tra trên nền tảng trước khi đăng lại` : msg;
         // Lỗi trước khi bấm Đăng (mạng, tải lên chậm…): tự thử lại một lần sau 10 phút.
         if (!ctl.cancel && !ctl.job.clicked && x.attempts < 2) {
+          // giữ nguyên giờ đăng; chỉ hẹn lần chạy lại
           x.status = 'scheduled';
-          x.at = new Date(Date.now() + 10 * 60000).toISOString();
-          x.error = `${msg} — sẽ tự thử lại lúc ${new Date(x.at).toLocaleTimeString('vi-VN')}`;
+          x.runAfter = new Date(Date.now() + 10 * 60000).toISOString();
+          x.error = `${msg} — sẽ tự thử lại lúc ${new Date(x.runAfter).toLocaleTimeString('vi-VN')}`;
         }
         return;
       }
@@ -460,9 +578,13 @@ class PostingManager {
       }
       x.status = 'done';
       x.doneAt = now;
+      x.native = !!native;
       x.url = (result && result.url) || '';
       x.confirmed = !!(result && result.confirmed);
-      x.log.push({ at: now, text: x.confirmed ? 'Đã đăng ✔' : 'Đã bấm Đăng nhưng chưa thấy nền tảng xác nhận — kiểm tra lại trên nền tảng' });
+      const pf = PLATFORMS[x.platform].label;
+      x.log.push({ at: now, text: native
+        ? (x.confirmed ? `Đã hẹn giờ trên ${pf} ✔ — ${pf} sẽ tự đăng lúc ${new Date(x.at).toLocaleString('vi-VN')}, không cần mở máy` : `Đã bấm Lên lịch nhưng chưa thấy ${pf} xác nhận — kiểm tra mục bài đã lên lịch trên ${pf}`)
+        : (x.confirmed ? 'Đã đăng ✔' : 'Đã bấm Đăng nhưng chưa thấy nền tảng xác nhận — kiểm tra lại trên nền tảng') });
     });
   }
 }
