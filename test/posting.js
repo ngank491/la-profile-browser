@@ -28,10 +28,10 @@ const TIKTOK_FRAME = `${head}
 <div id="ed" hidden><div data-e2e="caption-editor"><div class="public-DraftEditor-content" contenteditable="true" id="cap"></div></div>
 <div>Thời điểm đăng: <label><input type="radio" name="when" value="now" checked id="rNow">Bây giờ</label>
  <label><input type="radio" name="when" value="schedule" id="rSch">Lên lịch</label></div>
-<div id="sch" hidden>
- <div class="date-picker-input" id="dp"><input readonly id="dv"></div>
+<div id="sch" class="scheduled-picker" hidden>
+ <div class="TUXInputBox" id="tp"><span id="tv"></span></div>
+ <div class="TUXInputBox" id="dp"><input readonly id="dv"></div>
  <div class="calendar-wrapper" id="cal" hidden><span class="arrow" id="prev">‹</span><span class="month-title" id="mt"></span><span class="arrow" id="next">›</span><div id="days"></div></div>
- <div class="time-picker-input" id="tp"><span id="tv"></span></div>
  <div class="tiktok-timepicker-time-picker-container" id="tpc" hidden><div id="hrs"></div><div id="mins"></div></div>
 </div>
 <button data-e2e="post_video_button" id="post" disabled>Đăng</button></div>

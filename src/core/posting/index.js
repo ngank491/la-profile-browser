@@ -487,7 +487,7 @@ class PostingManager {
   }
   _log(jid, text) {
     this._update(jid, (j) => {
-      j.log.push({ at: new Date().toISOString(), text: String(text).slice(0, 500) });
+      j.log.push({ at: new Date().toISOString(), text: String(text).slice(0, /^Chẩn đoán/.test(text) ? 2000 : 500) });
       if (j.log.length > 60) j.log = j.log.slice(-60);
     });
   }

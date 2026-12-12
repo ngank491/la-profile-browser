@@ -152,6 +152,54 @@ function checkLead(iso, minMs, name) {
 }
 
 // TikTok Studio: mục "Lên lịch" → lịch chọn ngày + bộ chọn giờ (giờ 00–23, phút bước 5).
+// Ô ngày / ô giờ của TikTok đổi tên lớp liên tục (date-picker-input, TUXInputBox…) => nhận diện theo NỘI DUNG:
+// ô đang hiện ngày (2026-12-14, 14/12/2026…) là ô ngày, ô hiện HH:MM là ô giờ.
+const DATE_RE = /\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b|\b\d{1,2}[-/.]\d{1,2}[-/.]\d{4}\b/;
+const TIME_TXT_RE = /^\s*\d{1,2}:\d{2}\s*$/;
+const PICKER_SEL = [
+  '[class*="date-picker" i]', '[class*="time-picker" i]', '[class*="scheduled-picker" i] *', '[class*="schedule" i] [class*="TUXInputBox" i]',
+  '[class*="TUXInputBox" i]', '[class*="picker" i] input', '[class*="picker" i]', 'input[readonly]',
+].join(', ');
+async function findPickers(page, timeout) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    for (const sc of scopes(page)) {
+      let date = null; let time = null;
+      try {
+        const all = sc.locator(PICKER_SEL);
+        const n = Math.min(await all.count(), 80);
+        for (let i = 0; i < n && !(date && time); i++) {
+          const h = all.nth(i);
+          if (!(await h.isVisible().catch(() => false))) continue;
+          const v = String(await readValue(h)).trim();
+          if (v.length > 40) continue; // khung bao ngoài, không phải ô
+          if (!date && DATE_RE.test(v)) date = h;
+          else if (!time && TIME_TXT_RE.test(v)) time = h;
+        }
+      } catch { /* khung đang chuyển */ }
+      if (date && time) return { date, time };
+    }
+    if (Date.now() > end) return null;
+    await sleep(700);
+  }
+}
+// Ghi cấu trúc khu vực hẹn giờ vào nhật ký (để sửa kịch bản khi TikTok đổi giao diện).
+async function scheduleDiag(page) {
+  const out = [];
+  for (const sc of scopes(page)) {
+    try {
+      out.push(await sc.evaluate(() => {
+        const r = document.querySelector('input[type="radio"][value="schedule"], [class*="schedule" i]');
+        let box = r;
+        for (let i = 0; box && i < 4; i++) box = box.parentElement;
+        const html = (box || document.body).outerHTML.replace(/<svg[\s\S]*?<\/svg>/g, '<svg/>').replace(/\s+/g, ' ');
+        const vals = [...document.querySelectorAll('input')].filter((x) => x.offsetParent).map((x) => `${x.type}:${x.value}`.slice(0, 40)).slice(0, 12);
+        return `${location.pathname} inputs=[${vals.join(' | ')}] html=${html.slice(0, 1300)}`;
+      }));
+    } catch { /* bỏ qua */ }
+  }
+  return out.join(' || ');
+}
 async function tiktokSchedule(page, iso, log) {
   checkLead(iso, 16 * 60000, 'TikTok');
   const t = await targetParts(page, iso);
@@ -165,16 +213,23 @@ async function tiktokSchedule(page, iso, log) {
     (p) => p.getByRole('switch', { name: /schedule|lên lịch|hẹn giờ/i }),
   ], 30000, 'Mục Lên lịch').catch(async () => { throw new StepError('Mục Lên lịch', `không tìm thấy. Tình trạng trang: ${await diagnose(page)}`); });
   await sw.click();
-  await sleep(800);
-  await dismissPopups(page); // lần đầu TikTok có thể hỏi cho phép lên lịch
+  await sleep(1000);
+  // lần đầu TikTok có thể hiện hộp giới thiệu: chỉ bấm "Đã hiểu"/"OK", KHÔNG bấm Huỷ (sẽ tắt lên lịch)
+  for (const sc of scopes(page)) {
+    const b = sc.locator('[role="dialog"], .TUXModal, [class*="modal" i]').getByRole('button', { name: /^(Got it|Đã hiểu|OK|Allow|Cho phép|Continue|Tiếp tục)$/i }).first();
+    try { if (await b.isVisible()) { await b.click(); await sleep(500); } } catch { /* bỏ qua */ }
+  }
   // --- ngày ---
-  const dateBox = await firstVisible(page, [
-    (p) => p.locator('[class*="date-picker-input" i]'),
-    (p) => p.locator('input[placeholder*="date" i], input[placeholder*="ngày" i]'),
-  ], 20000, 'Ô chọn ngày');
+  const pk = await findPickers(page, 20000);
+  if (!pk) {
+    log(`Chẩn đoán khu vực hẹn giờ: ${await scheduleDiag(page)}`);
+    throw new StepError('Ô chọn ngày', 'không tìm thấy ô ngày/giờ sau khi bật Lên lịch (chi tiết trang đã ghi ở dòng "Chẩn đoán" trong nhật ký)');
+  }
+  const dateBox = pk.date;
   await dateBox.click();
   await sleep(500);
-  const cal = await firstVisible(page, [(p) => p.locator('[class*="calendar" i]')], 10000, 'Lịch chọn ngày');
+  const cal = await firstVisible(page, [(p) => p.locator('[class*="calendar" i]'), (p) => p.locator('[class*="date-picker" i][class*="panel" i], [class*="picker-panel" i], [role="grid"]')], 10000, 'Lịch chọn ngày')
+    .catch(async (e) => { log(`Chẩn đoán khu vực hẹn giờ: ${await scheduleDiag(page)}`); throw e; });
   // lịch mở ở tháng đang chọn (mặc định tháng hiện tại) → bấm mũi tên "tháng sau" đủ số lần
   let diff = (t.y * 12 + t.mo) - (t.curY * 12 + t.curMo);
   const curText = nums(await readValue(dateBox));
@@ -193,10 +248,7 @@ async function tiktokSchedule(page, iso, log) {
   await day.click();
   await sleep(400);
   // --- giờ ---
-  const timeBox = await firstVisible(page, [
-    (p) => p.locator('[class*="time-picker-input" i]'),
-    (p) => p.locator('input[placeholder*="time" i], input[placeholder*="giờ" i]'),
-  ], 10000, 'Ô chọn giờ');
+  const timeBox = pk.time;
   await timeBox.click();
   await sleep(500);
   const pickIn = async (sel, value, what) => {
